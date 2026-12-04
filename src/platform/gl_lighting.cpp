@@ -302,9 +302,15 @@ float smokeNoise(vec3 p, float seed, float time, float feature) {
 }
 
 float liquidGlow(vec3 p, float t) {
+#ifdef ANDROID_FAST_LIQUIDS
+    float n = 0.5 + 0.25 * sin(p.x * 0.035 + t * 0.9) * cos(p.y * 0.035 - t * 0.7)
+                  + 0.25 * sin((p.x + p.y) * 0.025 + t * 1.3);
+    return (0.35 + 0.9 * smoothstep(0.3, 0.75, n)) * (0.85 + 0.15 * sin(t * 1.1));
+#else
     vec3 v = vec3(p.x / 170.0 + t * 0.06, p.y / 170.0 - t * 0.04, t * 0.12);
     float n = 0.65 * valueNoise(v) + 0.35 * valueNoise(vec3(v.x * 2.1 + 5.2, v.y * 2.1 + 1.3, v.z * 1.7));
     return (0.35 + 0.9 * smoothstep(0.3, 0.75, n)) * (0.85 + 0.15 * sin(t * 1.1));
+#endif
 }
 
 float spotOf(vec4 L2, vec4 L3, vec3 to, float dist) {
@@ -391,7 +397,11 @@ vec3 smokeOver(vec3 colour, ivec2 pix, bool clip, float surfaceS, int first, int
         bool steam = q2.z > 0.0;
         bool centreLit = steam && STEAM_PER_STEP == 0;
         vec3 centreLight = centreLit ? lightAt(q0.xyz, lights, nlights) : vec3(0.0);
+        #ifdef ANDROID_FAST_LIQUIDS
+        int steps = steam ? 2 : max(SMOKE_STEPS / 2, 2);
+        #else
         int steps = steam ? SMOKE_STEPS / 2 : SMOKE_STEPS;
+        #endif
         float ds = (s1 - s0) / float(steps);
         float len = ds * stepLength;
         for (int k = 0; k < steps; ++k) {
@@ -701,6 +711,9 @@ struct GlLighting::Impl {
     GLuint compile(GLenum kind, const std::string& defines, const char* body, std::string* error) {
         const std::string header =
             std::string(es ? "#version 300 es\nprecision highp float;\nprecision highp int;\n" : "#version 330 core\n") +
+            #ifdef __ANDROID__
+            "#define ANDROID_FAST_LIQUIDS 1\n" +
+            #endif
             defines;
         const GLuint s = CreateShader(kind);
         const GLchar* parts[2] = {header.c_str(), body};
@@ -1079,7 +1092,9 @@ bool GlLighting::shade(const LitFrame& f, std::uint32_t* argb) {
     g.Viewport(0, 0, f.width, f.height);
     const std::uint64_t t1 = SDL_GetPerformanceCounter();
     g.DrawArrays(kTriangles, 0, 3);
+    #ifndef __ANDROID__
     g.Finish();
+    #endif
     const std::uint64_t t2 = SDL_GetPerformanceCounter();
     g.ReadPixels(0, 0, f.width, f.height, kRgba, kUnsignedByte, argb);
     g.BindFramebuffer(kFramebuffer, 0);
