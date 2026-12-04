@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import android.content.pm.ActivityInfo;
 
 public class CrusaderActivity extends SDLActivity {
 
@@ -27,6 +28,7 @@ public class CrusaderActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         prepareStorage();
         super.onCreate(savedInstanceState);
     }
