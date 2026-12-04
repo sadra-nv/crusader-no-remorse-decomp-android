@@ -57,6 +57,17 @@ public class CrusaderActivity extends SDLActivity {
         super.onPause();
     }
 
+    public void onGameUiStateChanged(final boolean inPlay, final boolean physicalPadConnected) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (touchControls != null) {
+                    touchControls.setGameUiState(inPlay, physicalPadConnected);
+                }
+            }
+        });
+    }
+
     private File resolveBaseDir() {
         File dir = getExternalFilesDir(null);
         return dir != null ? dir : getFilesDir();
