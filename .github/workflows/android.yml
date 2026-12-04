@@ -32,9 +32,9 @@ jobs:
       - name: Fetch SDL2 source
         run: |
           mkdir -p third_party
-          curl -L https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz \
+          curl -L https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz \
             | tar -xz -C third_party
-          mv third_party/SDL2-2.30.9 third_party/SDL2
+          mv third_party/SDL2-2.32.10 third_party/SDL2
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
