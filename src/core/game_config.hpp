@@ -80,6 +80,9 @@ public:
     bool native_resolution = true;
     // Port addition, written when switched off: "autosave", the game saves
     // itself (slot Game::kAutoSave) at the key moments of a mission.
+    // Port addition, written only when set: "widescreen169", original 480p
+    // vertical resolution in strict 16:9 widescreen (854 x 480).
+    bool widescreen_16_9 = false;
     bool autosave = true;
     // Port addition, written only when set: "togglerun", the Shift key switches
     // running on and off at each press instead of running while it is held.
