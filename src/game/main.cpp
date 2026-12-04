@@ -674,6 +674,16 @@ int main(int argc, char** argv) {
         bool maximize_on_window = !classic && fullscreen;
         std::vector<std::uint32_t> lit;
         auto fit_screen = [&]() {
+            if (!classic && game.config().widescreen_16_9) {
+                constexpr int kWideW = 854;  // 480 * 16 / 9, even for exact ui_x_ = 107
+                constexpr int kWideH = Game::kScreenHeight;
+                game.set_view_zoom_limit(100);
+                if (screen.width != kWideW || screen.height != kWideH) {
+                    screen = Surface8(kWideW, kWideH);
+                    presenter.resize(kWideW, kWideH);
+                }
+                return;
+            }
             int w = 0, h = 0;
             presenter.output_size(&w, &h);
             if (classic || !game.config().native_resolution) w = Game::kScreenWidth, h = Game::kScreenHeight;
