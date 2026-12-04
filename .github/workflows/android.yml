@@ -35,6 +35,7 @@ jobs:
           curl -L https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz \
             | tar -xz -C third_party
           mv third_party/SDL2-2.32.10 third_party/SDL2
+          rm -rf third_party/SDL2/android-project/gradle
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
