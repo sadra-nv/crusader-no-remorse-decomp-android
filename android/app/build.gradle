@@ -64,4 +64,10 @@ tasks.register('syncRepoAssets', Copy) {
     into "$projectDir/src/main/assets/runtime"
 }
 
-preBuild.dependsOn(syncRepoAssets)
+tasks.register('syncAppIcon', Copy) {
+    from('../../icon.png')
+    into "$projectDir/src/main/res/mipmap-xxxhdpi"
+    rename { 'ic_launcher.png' }
+}
+
+preBuild.dependsOn(syncRepoAssets, syncAppIcon)
