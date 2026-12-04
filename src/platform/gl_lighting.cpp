@@ -2,6 +2,11 @@
 
 #include <SDL.h>
 
+#ifdef __ANDROID__
+#include <EGL/egl.h>
+#include <dlfcn.h>
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -40,6 +45,30 @@ constexpr GLenum kRgba32ui = 0x8D70, kRgbaInteger = 0x8D99, kUnsignedInt = 0x140
 // The data textures are 1024 texels wide.
 constexpr int kDataWidth = 1024;
 
+#ifdef __ANDROID__
+// Saves and restores SDL_Renderer's active EGL context around offscreen ES 3.0 shading.
+struct EglGuard {
+    EGLDisplay prev_display = eglGetCurrentDisplay();
+    EGLSurface prev_draw = eglGetCurrentSurface(EGL_DRAW);
+    EGLSurface prev_read = eglGetCurrentSurface(EGL_READ);
+    EGLContext prev_context = eglGetCurrentContext();
+    EGLDisplay active_display = EGL_NO_DISPLAY;
+
+    bool bind(EGLDisplay display, EGLSurface surface, EGLContext context) {
+        active_display = display;
+        return eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
+    }
+
+    ~EglGuard() {
+        if (prev_display != EGL_NO_DISPLAY && prev_context != EGL_NO_CONTEXT) {
+            eglMakeCurrent(prev_display, prev_draw, prev_read, prev_context);
+        } else if (active_display != EGL_NO_DISPLAY) {
+            eglMakeCurrent(active_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        }
+    }
+};
+#endif
+
 const char* const kVertexShaderSource = R"(
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
@@ -61,12 +90,6 @@ uniform highp sampler2D uAtlas;
 uniform highp usampler2D uShadow;
 uniform int uViewX, uViewY, uWidth, uHeight, uFlags, uTilesX;
 uniform float uAmbient, uTime;
-// The quality (LightingQualityParams), defined before this text, a program
-// for each (constants, not uniforms: loops unrolled, no registers spent on
-// what a quality leaves out): AREA_SAMPLES and AREA_FIRST (soft shadows'
-// points), SMOKE_STEPS, SMOKE_OCTAVES, STEAM_PER_STEP (0 or 1), and PASS:
-// 0 the picture in one pass, 1 the shadows at half resolution (uShadow's
-// uHalfW x uHalfH texels), 2 the picture with them.
 uniform int uHalfW, uHalfH;
 
 const float K = 3.266;
@@ -75,11 +98,11 @@ const vec3 RIGHT = vec3(0.7071, -0.7071, 0.0);
 const vec3 UP = vec3(-0.3536, -0.3536, 0.8660);
 const vec3 RAY_STEP = vec3(0.5, 0.5, K / 8.0);
 const int SHADOWS = 1, SPRITE_CUT = 2, BUMP = 4, SMOKE = 8;
-const int TILE = 32, TILE_HEADER = 6;  // LitFrame::kTile, kTileHeader
+const int TILE = 32, TILE_HEADER = 6;
 const vec3 LIQUID_TINT = vec3(0.35, 1.0, 0.15);
 const float LIQUID_GLOW = 2.0;
-const float LIQUID_DIM = 0.9;  // kLiquidDim
-const float HALO_GAIN = 0.1, HALO_DEPTH = 16.0;  // kHaloGain, kHaloDepth
+const float LIQUID_DIM = 0.9;
+const float HALO_GAIN = 0.1, HALO_DEPTH = 16.0;
 
 vec4 fetchf(highp sampler2D t, int i) { return texelFetch(t, ivec2(i & 1023, i >> 10), 0); }
 vec3 srgb(uint c) { return texelFetch(uPalette, ivec2(int(c), 0), 0).bgr; }
@@ -87,10 +110,8 @@ vec3 lin(uint c) { return pow(srgb(c), vec3(2.2)); }
 float lum(uint c) { vec3 l = lin(c); return sqrt(l.r * 0.3 + l.g * 0.59 + l.b * 0.11); }
 uint screenAt(ivec2 q) { return texelFetch(uScreen, q, 0).r; }
 uint codeAt(ivec2 q) { return texelFetch(uCode, q, 0).r; }
-// The tiles' lists (LitFrame::tiles).
 int tileAt(int i) { return texelFetch(uTiles, ivec2(i & 1023, i >> 10), 0).r; }
 
-// Bump: the luminance of a neighbour of the same item.
 float neighbour(ivec2 q, uint code, float own) {
     if (q.x < 0 || q.y < 0 || q.x >= uWidth || q.y >= uHeight || codeAt(q) != code) return own;
     return lum(screenAt(q));
@@ -108,14 +129,12 @@ void surfacePoint(int item, ivec2 pix, out vec3 p, out vec3 n) {
     float hi = min(min(ux, uy), uz);
     float s;
     if ((flags & 9) == 8) {
-        // Lying on the floor (kLying): the top's plane, past the box too.
         s = uz;
         n = vec3(0.0, 0.0, 1.0);
     } else if ((flags & 1) == 0 && hi >= lo - 24.0) {
         s = hi;
         n = hi == uz ? vec3(0.0, 0.0, 1.0) : (hi == ux ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
     } else {
-        // Billboard through the box centre, rounded by the silhouette.
         s = (a.x + a.y + a.z + a.w) * 0.5;
         int ax = uViewX + pix.x, ay = uViewY + pix.y;
         int fx = (flags & 2) != 0 ? int(fr.x) + int(at.z) - 1 - ax : ax - int(fr.x);
@@ -138,14 +157,11 @@ void surfacePoint(int item, ivec2 pix, out vec3 p, out vec3 n) {
     }
 }
 
-// Whether a box hides the light from p (boxes cut by their sprites).
 vec3 inverseDir(vec3 d) {
     return vec3(1.0 / (abs(d.x) > 1e-6 ? d.x : 1e-6), 1.0 / (abs(d.y) > 1e-6 ? d.y : 1e-6),
                 1.0 / (abs(d.z) > 1e-6 ? d.z : 1e-6));
 }
 
-// Whether box bi (b0, b1 its first texels) hides the segment from o to o + dir
-// (inv = inverseDir(dir); box_hides in lighting.cpp).
 bool boxHides(int bi, vec4 b0, vec4 b1, vec3 o, vec3 dir, vec3 inv) {
     vec3 ta = (b0.xyz - o) * inv, tb = (b1.xyz - o) * inv;
     vec3 tmin = min(ta, tb), tmax = max(ta, tb);
@@ -155,8 +171,6 @@ bool boxHides(int bi, vec4 b0, vec4 b1, vec3 o, vec3 dir, vec3 inv) {
     if ((uFlags & SPRITE_CUT) == 0) return true;
     vec4 at = fetchf(uBoxes, bi * 4 + 2), fr = fetchf(uBoxes, bi * 4 + 3);
     if (fr.z == 0.0) return true;
-    // A character (fr.w 1): his sprite turned round the box's vertical axis;
-    // a body lying (fr.w 2 + z): its sprite on the plane z.
     bool actor = fr.w == 1.0, lying = fr.w >= 2.0;
     int samples = actor ? 8 : 5;
     vec2 c = (b0.xy + b1.xy) * 0.5;
@@ -192,13 +206,10 @@ bool occluded(vec3 p, vec3 n, float self, vec3 lpos, float lowner, int first, in
     return false;
 }
 
-// How the soft shadow's samples are turned at a pixel (pixel_jitter in lighting.cpp).
 float jitterAt(ivec2 pix) {
     return fract(52.9829189 * fract(0.06711056 * float(uViewX + pix.x) + 0.00583715 * float(uViewY + pix.y)));
 }
 
-// Whether a box can hide part of a level rectangle source (centre c, half
-// sizes a) from o (beam_meets in lighting.cpp).
 bool beamMeets(vec3 lo, vec3 hi, vec3 o, vec3 c, vec2 a) {
     float t0 = 1e-3, t1 = 0.98;
     float dz = c.z - o.z;
@@ -215,12 +226,6 @@ bool beamMeets(vec3 lo, vec3 hi, vec3 o, vec3 c, vec2 a) {
     return !(any(lessThan(to, lo.xy)) || any(greaterThan(from, hi.xy)));
 }
 
-// The share of light l that p sees (seen_share in lighting.cpp): a spread
-// source (L5.xy its half sizes) by AREA_SAMPLES points of it; its occluders
-// are the tile's list from `first`, `count` of them.
-// From o to point k of a spread source (L0 its centre, L5.xy its half sizes),
-// an R2 sequence turned by the pixel's jitter. Found again at each use, not
-// kept in arrays: those took registers enough to slow the shader down.
 vec3 sampleDir(int k, vec3 o, vec4 L0, vec4 L5, float jitter) {
     float u = fract(jitter + float(k) * 0.7548776662);
     float v = fract(jitter * 0.618034 + float(k) * 0.5698402910);
@@ -231,9 +236,8 @@ float seenShare(vec3 p, vec3 n, float self, int l, vec4 L0, float lowner, int fi
     vec4 L5 = fetchf(uLights, l * 6 + 5);
     if (L5.x <= 0.0 && L5.y <= 0.0) return occluded(p, n, self, L0.xyz, lowner, first, count) ? 0.0 : 1.0;
     vec3 o = p + n * 3.0;
-    uint hidden = 0u;  // by bit, the points found hidden
+    uint hidden = 0u;
     int nhidden = 0;
-    // The first AREA_FIRST points, then the others only where those disagree.
     for (int pass = 0; pass < 2; ++pass) {
         int k0 = pass == 0 ? 0 : AREA_FIRST, k1 = pass == 0 ? AREA_FIRST : AREA_SAMPLES;
         int found = 0;
@@ -258,9 +262,8 @@ float seenShare(vec3 p, vec3 n, float self, int l, vec4 L0, float lowner, int fi
     return 1.0 - float(nhidden) / float(AREA_SAMPLES);
 }
 
-)"  // two literals: MSVC takes no longer one
+)"
 R"(
-// The smoke's noise (smoke_noise in lighting.cpp).
 uint hash32(uint x) {
     x ^= x >> 16u;
     x *= 0x7feb352du;
@@ -298,20 +301,17 @@ float smokeNoise(vec3 p, float seed, float time, float feature) {
     return n;
 }
 
-// How much a liquid glows (liquid_glow in lighting.cpp).
 float liquidGlow(vec3 p, float t) {
     vec3 v = vec3(p.x / 170.0 + t * 0.06, p.y / 170.0 - t * 0.04, t * 0.12);
     float n = 0.65 * valueNoise(v) + 0.35 * valueNoise(vec3(v.x * 2.1 + 5.2, v.y * 2.1 + 1.3, v.z * 1.7));
     return (0.35 + 0.9 * smoothstep(0.3, 0.75, n)) * (0.85 + 0.15 * sin(t * 1.1));
 }
 
-// How much of a spot's light reaches `to` away (spot in lighting.cpp).
 float spotOf(vec4 L2, vec4 L3, vec3 to, float dist) {
     if (L3.x == 0.0 && L3.y == 0.0 && L3.z == 0.0) return 1.0;
     return smoothstep(L3.w, L2.w, -dot(to, L3.xyz) / max(dist, 1e-3));
 }
 
-// How much light l lowers the ambient light at p (liquid_dim in lighting.cpp).
 float dimOf(int l, vec3 p) {
     float dim = fetchf(uLights, l * 6 + 4).z;
     if (dim <= 0.0) return 0.0;
@@ -321,16 +321,12 @@ float dimOf(int l, vec3 p) {
     return f > 0.0 ? dim * smoothstep(0.0, 0.5, f) : 0.0;
 }
 
-// The ambient light at p, lowered round the liquids, by the `count` lights
-// of a list of uTiles from `first`, `stride` ints apart (those reaching p).
 float ambientIn(vec3 p, int first, int count, int stride) {
     float most = 0.0;
     for (int k = 0; k < count; ++k) most = max(most, dimOf(tileAt(first + k * stride), p));
     return uAmbient * (1.0 - LIQUID_DIM * most);
 }
 
-// The light at p, without shadows, of the `count` lights of uTiles from
-// `first` (those reaching p).
 vec3 lightAt(vec3 p, int first, int count) {
     float a = ambientIn(p, first, count, 1);
     vec3 light = vec3(a, a * 1.02, a * 1.12);
@@ -347,8 +343,6 @@ vec3 lightAt(vec3 p, int first, int count) {
     return light;
 }
 
-// The lamps' glow over a pixel (halo_over in lighting.cpp): the `count`
-// lights of uTiles from `first` (those of its tile).
 vec3 haloOver(vec3 colour, ivec2 pix, bool clip, float surfaceS, float self, bool billboard, int first, int count) {
     float sx = float(uViewX + pix.x) + 0.5, sy = float(uViewY + pix.y) + 0.5;
     vec3 A = vec3(2.0 * sx, -2.0 * sx, -sy * K);
@@ -375,8 +369,6 @@ vec3 haloOver(vec3 colour, ivec2 pix, bool clip, float surfaceS, float self, boo
     return colour;
 }
 
-// The puffs (far to near) over a pixel, the `count` of uTiles from `first`
-// (those of its tile); with clip, only in front of its surface.
 vec3 smokeOver(vec3 colour, ivec2 pix, bool clip, float surfaceS, int first, int count) {
     float sx = float(uViewX + pix.x) + 0.5, sy = float(uViewY + pix.y) + 0.5;
     vec3 A = vec3(2.0 * sx, -2.0 * sx, -sy * K);
@@ -394,11 +386,8 @@ vec3 smokeOver(vec3 colour, ivec2 pix, bool clip, float surfaceS, int first, int
         float s0 = mid - half_, s1 = mid + half_;
         if (clip) s0 = max(s0, surfaceS);
         if (s1 <= s0) continue;
-        // The lights reaching the puff.
         vec4 q3 = fetchf(uPuffs, i * 4 + 3);
         int lights = int(q3.x), nlights = int(q3.y);
-        // A liquid's steam is thin and small: lit as at its centre (but in
-        // high quality).
         bool steam = q2.z > 0.0;
         bool centreLit = steam && STEAM_PER_STEP == 0;
         vec3 centreLight = centreLit ? lightAt(q0.xyz, lights, nlights) : vec3(0.0);
@@ -422,9 +411,6 @@ vec3 smokeOver(vec3 colour, ivec2 pix, bool clip, float surfaceS, int first, int
     return colour;
 }
 
-// Half-resolution shadows (low quality). Texel h stands for the 2 x 2 block
-// of pixels from 2h, all in one tile; its shadows are those of the block's
-// first lit pixel, or (-1, -1) when none is.
 ivec2 blockPixel(ivec2 h) {
     for (int k = 0; k < 4; ++k) {
         ivec2 q = h * 2 + ivec2(k & 1, k >> 1);
@@ -433,13 +419,11 @@ ivec2 blockPixel(ivec2 h) {
     return ivec2(-1);
 }
 
-// The face of item `item` a pixel shows (surface_s in lighting.cpp): 0 top,
-// 1 +x, 2 +y, 3 a billboard.
 int faceAt(int item, ivec2 pix) {
     vec4 a = fetchf(uItems, item * 4);
     vec4 b = fetchf(uItems, item * 4 + 1);
     if ((int(b.z) & 1) != 0) return 3;
-    if ((int(b.z) & 8) != 0) return 0;  // lying on the floor: its top's plane
+    if ((int(b.z) & 8) != 0) return 0;
     float sx = float(uViewX + pix.x) + 0.5, sy = float(uViewY + pix.y) + 0.5;
     float ux = 2.0 * a.y - 4.0 * sx, uy = 2.0 * a.w + 4.0 * sx, uz = 8.0 * (b.y + sy);
     float lo = max(max(2.0 * a.x - 4.0 * sx, 2.0 * a.z + 4.0 * sx), 8.0 * (b.x + sy));
@@ -448,15 +432,8 @@ int faceAt(int item, ivec2 pix) {
     return hi == uz ? 0 : (hi == ux ? 1 : 2);
 }
 
-// A half-resolution texel (uvec4): in x, y, z the share of each of the first
-// SHADOW_LIGHTS lights of the tile its block's pixel sees, 4 bits each (15:
-// all of it), eight a word; in w the surface it is on (surfaceKey; 0: no lit
-// pixel, or a tile with more lights: its pixels find their own).
 const int SHADOW_LIGHTS = 24;
 
-// The surface a pixel shows, as pass 2 matches it: a box face by its plane
-// (the floor tiles of a level, side by side, are one surface) and whether it
-// is a liquid's (lit apart), a billboard by its item. Bit 31 set.
 uint surfaceKey(uint code, ivec2 pix) {
     int item = int(code);
     int face = faceAt(item, pix);
@@ -470,7 +447,6 @@ uint surfaceKey(uint code, ivec2 pix) {
 #if PASS == 1
 out uvec4 outBits;
 
-// Pass 1: the texel of the block at gl_FragCoord.
 void shadowPass() {
     ivec2 pix = blockPixel(ivec2(gl_FragCoord.xy));
     uvec4 bits = uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
@@ -496,8 +472,6 @@ void shadowPass() {
                 float d2 = dot(to, to);
                 if (d2 >= L0.w * L0.w) continue;
                 float dist = max(sqrt(d2), 1e-3);
-                // Well behind the surface: no light to shadow (a little
-                // behind still is: the bumps turn the pixels round it).
                 if (dot(n, to) <= -0.25 * dist) continue;
                 if (spotOf(L2, L3, to, dist) <= 0.0) continue;
                 float seen = seenShare(p, n, b.w, l, L0, L1.w, tileAt(e + 1), tileAt(e + 2), jitter);
@@ -521,12 +495,10 @@ void main() {
     uint code = codeAt(pix);
     uint c = screenAt(pix);
     if (code == 0xFFFFu) {
-        // Drawn over the world: as it is.
         vec3 o = srgb(c);
         outColor = vec4(o.b, o.g, o.r, 1.0);
         return;
     }
-    // The pixel's tile: its lights, halos and puffs (LitFrame::tiles).
     int head = ((pix.y / TILE) * uTilesX + pix.x / TILE) * TILE_HEADER;
     vec3 col;
     vec3 p = vec3(0.0), n = vec3(0.0, 0.0, 1.0);
@@ -540,18 +512,10 @@ void main() {
         vec4 b = fetchf(uItems, int(code) * 4 + 1);
         float self = b.w;
         bool liquid = (int(b.z) & 4) != 0;
-        // The lights reaching the pixel's tile.
         int entry = tileAt(head), entries = tileAt(head + 1);
-        // The liquid itself is the light: its ambient stays.
         float a = liquid ? uAmbient : ambientIn(p, entry, entries, 3);
         vec3 light = vec3(a, a * 1.02, a * 1.12);
         float jitter = jitterAt(pix);
-        // Pass 2: the shadows of the (up to) four half-resolution texels
-        // round the pixel, in its tile, weighed bilinearly: those of the same
-        // surface; none (an edge, a thin thing, 0.3 % of the pixels on an acid
-        // lake): those of any. Finding its own there would cost every pixel
-        // (the registers of seenShare), and a tile of more than SHADOW_LIGHTS
-        // lights (none seen yet) is lit without shadows.
 #if PASS == 2
         uvec4 near[4];
         float weight[4];
@@ -627,8 +591,15 @@ void main() {
 }  // namespace
 
 struct GlLighting::Impl {
+#ifdef __ANDROID__
+    EGLDisplay egl_display = EGL_NO_DISPLAY;
+    EGLSurface egl_surface = EGL_NO_SURFACE;
+    EGLContext egl_context = EGL_NO_CONTEXT;
+    void* gles_lib = nullptr;
+#else
     SDL_Window* window = nullptr;
     SDL_GLContext context = nullptr;
+#endif
     bool es = false;
 
 #define CRU_GL_FUNCTIONS(X)                                                                                        \
@@ -677,20 +648,16 @@ struct GlLighting::Impl {
 
     GLuint vao = 0, fbo = 0, target = 0;
     int target_w = 0, target_h = 0;
-    // The half-resolution shadows' picture (kShadow) and its framebuffer.
     GLuint shadow_fbo = 0;
     int shadow_w = 0, shadow_h = 0;
     LightingGpu::Times times;
-    // Textures, by unit.
     enum Unit { kScreen, kCode, kPalette, kItems, kLights, kBoxes, kTiles, kPuffs, kAtlas, kShadow, kUnits };
     GLuint tex[kUnits] = {};
     int tex_w[kUnits] = {}, tex_h[kUnits] = {};
-    // A program for each quality and pass (the fragment shader's constants,
-    // kFragmentShaderSource): built the first time it is used.
     enum Variant { kMedium, kLowShadows, kLowPicture, kHigh, kVariants };
     struct Program {
         GLuint id = 0;
-        bool failed = false;  // would not build: never tried again
+        bool failed = false;
         GLint u_view_x = -1, u_view_y = -1, u_width = -1, u_height = -1, u_flags = -1, u_ambient = -1, u_time = -1,
               u_tiles_x = -1, u_half_w = -1, u_half_h = -1;
     };
@@ -702,12 +669,29 @@ struct GlLighting::Impl {
     // @orig none: port lighting (GPU)
     bool load(std::string* error) {
         bool ok = true;
+#ifdef __ANDROID__
+        if (!gles_lib) gles_lib = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
+#define CRU_GL_LOAD(ret, name, args)                                                                               \
+    do {                                                                                                           \
+        void* sym = gles_lib ? dlsym(gles_lib, "gl" #name) : nullptr;                                              \
+        if (sym) {                                                                                                 \
+            std::memcpy(&name, &sym, sizeof(name));                                                                \
+        } else {                                                                                                   \
+            name = reinterpret_cast<ret(CRU_GLAPI*) args>(eglGetProcAddress("gl" #name));                          \
+        }                                                                                                          \
+        if (!name) {                                                                                               \
+            ok = false;                                                                                            \
+            if (error) *error = "missing gl" #name;                                                                \
+        }                                                                                                          \
+    } while (false);
+#else
 #define CRU_GL_LOAD(ret, name, args)                                                                               \
     name = reinterpret_cast<ret(CRU_GLAPI*) args>(SDL_GL_GetProcAddress("gl" #name));                             \
     if (!name) {                                                                                                   \
         ok = false;                                                                                                \
         if (error) *error = "missing gl" #name;                                                                    \
     }
+#endif
         CRU_GL_FUNCTIONS(CRU_GL_LOAD)
 #undef CRU_GL_LOAD
         return ok;
@@ -736,8 +720,6 @@ struct GlLighting::Impl {
         return s;
     }
 
-    // The fragment shader's constants for a variant (LightingQualityParams).
-    // @orig none: port lighting (GPU, quality)
     static std::string defines_of(Variant v) {
         const LightingQualityParams q = lighting_quality_params(v == kHigh     ? LightingQuality::kHigh
                                                                 : v == kMedium ? LightingQuality::kMedium
@@ -752,9 +734,6 @@ struct GlLighting::Impl {
         return text;
     }
 
-    // The program of a variant, built if it is not yet; null when it cannot
-    // be (`error` then tells why).
-    // @orig none: port lighting (GPU)
     Program* program(Variant v, std::string* error = nullptr) {
         Program& p = programs[v];
         if (p.id) return &p;
@@ -797,11 +776,9 @@ struct GlLighting::Impl {
         return &p;
     }
 
-    // @orig none: port lighting (GPU)
     bool build(std::string* error) {
         vertex_shader = compile(kVertexShader, {}, kVertexShaderSource, error);
         if (!vertex_shader) return false;
-        // The medium quality's, at once: without it, no GPU lighting.
         if (!program(kMedium, error)) return false;
         GenVertexArrays(1, &vao);
         GenFramebuffers(1, &fbo);
@@ -822,8 +799,6 @@ struct GlLighting::Impl {
         return GetError() == 0;
     }
 
-    // The uniforms every pass takes.
-    // @orig none: port lighting (GPU)
     void set_uniforms(const Program& p, const LitFrame& f, int half_w, int half_h) {
         const LightingOptions& o = f.options;
         UseProgram(p.id);
@@ -839,8 +814,6 @@ struct GlLighting::Impl {
         Uniform1i(p.u_half_h, half_h);
     }
 
-    // A texture of `w` x `h` texels, (re)made when its size changes, then filled.
-    // @orig none: port lighting (GPU)
     void upload(Unit unit, GLint internal, GLenum format, GLenum type, int w, int h, const void* data) {
         ActiveTexture(kTexture0 + unit);
         BindTexture(kTexture2D, tex[unit]);
@@ -853,12 +826,9 @@ struct GlLighting::Impl {
         }
     }
 
-    // Floats, 4 a texel, in rows of kDataWidth texels (at least one row).
-    // @orig none: port lighting (GPU)
     void upload_floats(Unit unit, const std::vector<float>& data) {
         const std::size_t texels = std::max<std::size_t>(data.size() / 4, 1);
         const int rows = static_cast<int>((texels + kDataWidth - 1) / kDataWidth);
-        // Rows grow by powers of two, so that the texture is seldom remade.
         int alloc = 1;
         while (alloc < rows) alloc *= 2;
         scratch.assign(static_cast<std::size_t>(alloc) * kDataWidth * 4, 0.0f);
@@ -866,7 +836,6 @@ struct GlLighting::Impl {
         upload(unit, kRgba32f, kRgba, kFloat, kDataWidth, alloc, scratch.data());
     }
 
-    // @orig none: port lighting (GPU)
     void upload_ints(Unit unit, const std::vector<std::int32_t>& data) {
         const std::size_t texels = std::max<std::size_t>(data.size(), 1);
         const int rows = static_cast<int>((texels + kDataWidth - 1) / kDataWidth);
@@ -877,30 +846,108 @@ struct GlLighting::Impl {
         upload(unit, kR32i, kRedInteger, kInt, kDataWidth, alloc, scratch_int.data());
     }
 
-    // @orig none: port lighting (GPU)
+    void delete_gl_objects() {
+        for (Program& p : programs)
+            if (p.id && DeleteProgram) DeleteProgram(p.id);
+        if (vertex_shader && DeleteShader) DeleteShader(vertex_shader);
+        if (vao && DeleteVertexArrays) DeleteVertexArrays(1, &vao);
+        if (fbo && DeleteFramebuffers) DeleteFramebuffers(1, &fbo);
+        if (shadow_fbo && DeleteFramebuffers) DeleteFramebuffers(1, &shadow_fbo);
+        if (DeleteTextures) {
+            DeleteTextures(kUnits, tex);
+            if (target) DeleteTextures(1, &target);
+        }
+    }
+
     void release() {
+#ifdef __ANDROID__
+        if (egl_display != EGL_NO_DISPLAY && egl_context != EGL_NO_CONTEXT) {
+            {
+                EglGuard guard;
+                if (guard.bind(egl_display, egl_surface, egl_context)) {
+                    delete_gl_objects();
+                }
+            }
+            eglDestroyContext(egl_display, egl_context);
+            egl_context = EGL_NO_CONTEXT;
+        }
+        if (egl_display != EGL_NO_DISPLAY && egl_surface != EGL_NO_SURFACE) {
+            eglDestroySurface(egl_display, egl_surface);
+            egl_surface = EGL_NO_SURFACE;
+        }
+        if (gles_lib) {
+            dlclose(gles_lib);
+            gles_lib = nullptr;
+        }
+#else
         if (!context) return;
         SDL_GL_MakeCurrent(window, context);
-        for (Program& p : programs)
-            if (p.id) DeleteProgram(p.id);
-        if (vertex_shader) DeleteShader(vertex_shader);
-        if (vao) DeleteVertexArrays(1, &vao);
-        if (fbo) DeleteFramebuffers(1, &fbo);
-        if (shadow_fbo) DeleteFramebuffers(1, &shadow_fbo);
-        DeleteTextures(kUnits, tex);
-        if (target) DeleteTextures(1, &target);
+        delete_gl_objects();
         SDL_GL_DeleteContext(context);
         context = nullptr;
+#endif
     }
 };
 
 // @orig none: port lighting (GPU)
 std::unique_ptr<GlLighting> GlLighting::create(std::string* error) {
+    auto impl = std::make_unique<Impl>();
+#ifdef __ANDROID__
+    impl->es = true;
+    impl->egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (impl->egl_display == EGL_NO_DISPLAY || !eglInitialize(impl->egl_display, nullptr, nullptr)) {
+        if (error) *error = "eglInitialize failed";
+        return nullptr;
+    }
+    const EGLint config_attrs[] = {
+        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, 0x0040,  // EGL_OPENGL_ES3_BIT
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_NONE
+    };
+    EGLConfig config = nullptr;
+    EGLint num_configs = 0;
+    if (!eglChooseConfig(impl->egl_display, config_attrs, &config, 1, &num_configs) || num_configs < 1) {
+        if (error) *error = "no OpenGL ES 3.0 EGL pbuffer config";
+        return nullptr;
+    }
+    const EGLint pbuffer_attrs[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+    impl->egl_surface = eglCreatePbufferSurface(impl->egl_display, config, pbuffer_attrs);
+    if (impl->egl_surface == EGL_NO_SURFACE) {
+        if (error) *error = "eglCreatePbufferSurface failed";
+        return nullptr;
+    }
+    const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    impl->egl_context = eglCreateContext(impl->egl_display, config, EGL_NO_CONTEXT, context_attrs);
+    if (impl->egl_context == EGL_NO_CONTEXT) {
+        if (error) *error = "eglCreateContext (ES 3.0) failed";
+        impl->release();
+        return nullptr;
+    }
+    std::string description;
+    {
+        EglGuard guard;
+        if (!guard.bind(impl->egl_display, impl->egl_surface, impl->egl_context) || !impl->load(error) ||
+            !impl->build(error)) {
+            impl->release();
+            return nullptr;
+        }
+        const GLubyte* version = impl->GetString(kVersion);
+        const GLubyte* renderer = impl->GetString(kRenderer);
+        description = std::string(version ? reinterpret_cast<const char*>(version) : "?") + " / " +
+                      (renderer ? reinterpret_cast<const char*>(renderer) : "?");
+    }
+    std::unique_ptr<GlLighting> gl(new GlLighting(std::move(impl)));
+    gl->description_ = std::move(description);
+    return gl;
+#else
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         if (error) *error = SDL_GetError();
         return nullptr;
     }
-    auto impl = std::make_unique<Impl>();
     // OpenGL 3.3 core, else OpenGL ES 3.0 (handhelds).
     for (const bool es : {false, true}) {
         SDL_GL_ResetAttributes();
@@ -936,6 +983,7 @@ std::unique_ptr<GlLighting> GlLighting::create(std::string* error) {
     gl->description_ = std::string(version ? reinterpret_cast<const char*>(version) : "?") + " / " +
                        (renderer ? reinterpret_cast<const char*>(renderer) : "?");
     return gl;
+#endif
 }
 
 GlLighting::GlLighting(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -943,8 +991,10 @@ GlLighting::GlLighting(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 GlLighting::~GlLighting() {
     if (!impl_) return;
     impl_->release();
+#ifndef __ANDROID__
     if (impl_->window) SDL_DestroyWindow(impl_->window);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
+#endif
 }
 
 // @orig none: port lighting (GPU)
@@ -957,11 +1007,15 @@ bool GlLighting::shade(const LitFrame& f, std::uint32_t* argb) {
     const double freq = double(SDL_GetPerformanceFrequency());
     const auto ms = [freq](std::uint64_t from, std::uint64_t to) { return 1000.0 * double(to - from) / freq; };
     const std::uint64_t t0 = SDL_GetPerformanceCounter();
+#ifdef __ANDROID__
+    EglGuard guard;
+    if (!guard.bind(g.egl_display, g.egl_surface, g.egl_context)) return false;
+#else
     if (SDL_GL_MakeCurrent(g.window, g.context) != 0) return false;
+#endif
     g.GetError();  // clear
     g.PixelStorei(kUnpackAlignment, 1);
     g.PixelStorei(kPackAlignment, 4);
-    // The picture, the items at each pixel, the palette (0x00RRGGBB, read as B, G, R).
     g.upload(Impl::kScreen, kR8ui, kRedInteger, kUnsignedByte, f.width, f.height, f.screen);
     g.upload(Impl::kCode, kR16ui, kRedInteger, kUnsignedShort, f.width, f.height, f.code.data());
     g.upload(Impl::kPalette, kRgba8, kRgba, kUnsignedByte, 256, 1, f.palette.data());
@@ -974,7 +1028,6 @@ bool GlLighting::shade(const LitFrame& f, std::uint32_t* argb) {
     g.BindTexture(kTexture2D, g.tex[Impl::kAtlas]);
     for (const LitFrame::Upload& up : f.uploads)
         g.TexSubImage2D(kTexture2D, 0, up.x, up.y, up.w, up.h, kRgba, kUnsignedByte, up.rgba.data());
-    // The output picture.
     if (g.target_w != f.width || g.target_h != f.height) {
         g.ActiveTexture(kTexture0 + Impl::kUnits);
         g.BindTexture(kTexture2D, g.target);
@@ -990,15 +1043,13 @@ bool GlLighting::shade(const LitFrame& f, std::uint32_t* argb) {
     const LightingOptions& o = f.options;
     const int half_w = (f.width + 1) / 2, half_h = (f.height + 1) / 2;
     g.BindVertexArray(g.vao);
-    // Low quality: first the shadows at half resolution (when both its
-    // programs build; else the medium's single pass).
     Impl::Program* picture = nullptr;
     if (o.quality == LightingQuality::kLow && o.shadows) {
         Impl::Program* shadows = g.program(Impl::kLowShadows);
         Impl::Program* with_them = g.program(Impl::kLowPicture);
         if (shadows && with_them) {
             g.ActiveTexture(kTexture0 + Impl::kShadow);
-            g.BindTexture(kTexture2D, 0);  // drawn into: not read meanwhile
+            g.BindTexture(kTexture2D, 0);
             if (g.shadow_w != half_w || g.shadow_h != half_h) {
                 g.BindTexture(kTexture2D, g.tex[Impl::kShadow]);
                 g.TexImage2D(kTexture2D, 0, kRgba32ui, half_w, half_h, 0, kRgbaInteger, kUnsignedInt, nullptr);
@@ -1021,24 +1072,4 @@ bool GlLighting::shade(const LitFrame& f, std::uint32_t* argb) {
     } else if (o.quality == LightingQuality::kHigh) {
         picture = g.program(Impl::kHigh);
     }
-    if (!picture) picture = g.program(Impl::kMedium);
-    if (!picture) return false;
-    g.set_uniforms(*picture, f, half_w, half_h);
-    g.BindFramebuffer(kFramebuffer, g.fbo);
-    g.Viewport(0, 0, f.width, f.height);
-    const std::uint64_t t1 = SDL_GetPerformanceCounter();
-    g.DrawArrays(kTriangles, 0, 3);
-    // Waited for here, so that the reading back that follows is timed alone
-    // (it would wait for the shaders anyway).
-    g.Finish();
-    const std::uint64_t t2 = SDL_GetPerformanceCounter();
-    // Rows come back from the bottom of the framebuffer, which is the top of
-    // the picture (the shader takes gl_FragCoord.y as the row).
-    g.ReadPixels(0, 0, f.width, f.height, kRgba, kUnsignedByte, argb);
-    g.BindFramebuffer(kFramebuffer, 0);
-    const std::uint64_t t3 = SDL_GetPerformanceCounter();
-    g.times = {ms(t0, t1), ms(t1, t2), ms(t2, t3)};
-    return g.GetError() == 0;
-}
-
-}  // namespace crusader
+    if
