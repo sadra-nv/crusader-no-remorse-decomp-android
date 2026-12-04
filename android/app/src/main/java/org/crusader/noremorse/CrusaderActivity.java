@@ -1,20 +1,25 @@
 package org.crusader.noremorse;
 
+import android.content.pm.PackageInfo;
 import android.content.res.AssetManager;
 import android.os.Bundle;
 import org.libsdl.app.SDLActivity;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class CrusaderActivity extends SDLActivity {
 
     @Override
     protected String[] getLibraries() {
         return new String[] {
+            "c++_shared",
             "SDL2",
             "main"
         };
@@ -26,44 +31,79 @@ public class CrusaderActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
     }
 
+    private File resolveBaseDir() {
+        File dir = getExternalFilesDir(null);
+        return dir != null ? dir : getFilesDir();
+    }
+
     @Override
     protected String[] getArguments() {
-        File baseDir = getExternalFilesDir(null);
-        File dataDir = new File(baseDir, "data");
+        File dataDir = new File(resolveBaseDir(), "data");
         return new String[] { dataDir.getAbsolutePath() };
     }
 
     private void prepareStorage() {
-        File baseDir = getExternalFilesDir(null);
-        if (baseDir == null) return;
-
+        File baseDir = resolveBaseDir();
         File dataDir = new File(baseDir, "data");
         if (!dataDir.exists()) {
             dataDir.mkdirs();
         }
 
+        String stamp = getApkStamp();
+        File stampFile = new File(baseDir, ".runtime_version");
+        if (stamp.equals(readSmallFile(stampFile))) {
+            return;
+        }
+
         try {
             copyAssetDir(getAssets(), "runtime", baseDir);
+            try (FileOutputStream out = new FileOutputStream(stampFile)) {
+                out.write(stamp.getBytes(StandardCharsets.UTF_8));
+            }
         } catch (IOException e) {
             e.printStackTrace();
+        }
+    }
+
+    private String getApkStamp() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName + "-" + info.lastUpdateTime;
+        } catch (Exception e) {
+            return "1";
+        }
+    }
+
+    private String readSmallFile(File file) {
+        if (!file.exists()) return "";
+        try (FileInputStream in = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[256];
+            int len;
+            while ((len = in.read(buf)) > 0) {
+                out.write(buf, 0, len);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return "";
         }
     }
 
     private void copyAssetDir(AssetManager am, String assetPath, File outDir) throws IOException {
         String[] entries = am.list(assetPath);
         if (entries == null || entries.length == 0) {
-            // Single file
-            if (!outDir.exists()) {
+            try (InputStream in = am.open(assetPath)) {
                 File parent = outDir.getParentFile();
                 if (parent != null && !parent.exists()) parent.mkdirs();
-                try (InputStream in = am.open(assetPath);
-                     OutputStream out = new FileOutputStream(outDir)) {
+                try (OutputStream out = new FileOutputStream(outDir)) {
                     byte[] buf = new byte[16384];
                     int len;
                     while ((len = in.read(buf)) > 0) {
                         out.write(buf, 0, len);
                     }
                 }
+            } catch (IOException ignored) {
+                // Empty directory in assets/
             }
             return;
         }
