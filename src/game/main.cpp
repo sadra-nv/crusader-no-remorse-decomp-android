@@ -773,16 +773,15 @@ int main(int argc, char** argv) {
         PerfOverlay overlay;
         PerfOverlay::Frame frame_times;
         const auto ms = [freq](std::uint64_t from, std::uint64_t to) { return 1000.0 * double(to - from) / freq; };
-        bool running = true;
-        while (running) {
         #ifdef __ANDROID__
-            bool ui_state_sent = false;
-            bool last_in_play = false;
-            bool last_physical_pad = false;
-            bool vpad_aim_was_active = false;
-            int vpad_right_x = 0, vpad_right_y = 0;
+        bool ui_state_sent = false;
+        bool last_in_play = false;
+        bool last_physical_pad = false;
+        bool vpad_aim_was_active = false;
+        int vpad_right_x = 0, vpad_right_y = 0;
         #endif
         bool running = true;
+        while (running) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 remap.set_play(game.mouse_in_play());
