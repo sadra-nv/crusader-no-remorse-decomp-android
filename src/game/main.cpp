@@ -665,6 +665,9 @@ int main(int argc, char** argv) {
 
         game.set_config_file(data / "CRUSADER.CFG");
         if (game.config().fullscreen) fullscreen = true;
+        #ifdef __ANDROID__
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        #endif
         SdlPresenter presenter(kWindowTitle, Game::kScreenWidth, Game::kScreenHeight, 2, fullscreen);
         presenter.set_gamma(gamma);
         install_real_shift();
