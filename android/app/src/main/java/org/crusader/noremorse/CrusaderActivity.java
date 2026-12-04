@@ -115,3 +115,15 @@ public class CrusaderActivity extends SDLActivity {
         }
     }
 }
+
+
+public static native void nativePadButton(int button, boolean pressed);
+public static native void nativePadAxis(int axis, int value);
+
+@Override
+    protected void onPause() {
+        if (touchControls != null) {
+            touchControls.releaseAllInputs();
+        }
+        super.onPause();
+    }
