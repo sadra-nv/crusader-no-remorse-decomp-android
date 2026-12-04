@@ -1,8 +1,11 @@
 package org.crusader.noremorse;
 
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.res.AssetManager;
 import android.os.Bundle;
+import android.view.ViewGroup;
+import android.widget.RelativeLayout;
 import org.libsdl.app.SDLActivity;
 
 import java.io.ByteArrayOutputStream;
@@ -13,9 +16,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import android.content.pm.ActivityInfo;
 
 public class CrusaderActivity extends SDLActivity {
+
+    public static native void nativePadButton(int button, boolean pressed);
+    public static native void nativePadAxis(int axis, int value);
+
+    private TouchControlsView touchControls;
 
     @Override
     protected String[] getLibraries() {
@@ -31,6 +38,23 @@ public class CrusaderActivity extends SDLActivity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         prepareStorage();
         super.onCreate(savedInstanceState);
+
+        if (mLayout != null) {
+            touchControls = new TouchControlsView(this);
+            RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            );
+            mLayout.addView(touchControls, params);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (touchControls != null) {
+            touchControls.releaseAllInputs();
+        }
+        super.onPause();
     }
 
     private File resolveBaseDir() {
@@ -115,15 +139,3 @@ public class CrusaderActivity extends SDLActivity {
         }
     }
 }
-
-
-public static native void nativePadButton(int button, boolean pressed);
-public static native void nativePadAxis(int axis, int value);
-
-@Override
-    protected void onPause() {
-        if (touchControls != null) {
-            touchControls.releaseAllInputs();
-        }
-        super.onPause();
-    }
