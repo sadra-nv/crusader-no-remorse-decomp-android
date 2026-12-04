@@ -32,6 +32,8 @@
 #include <SDL.h>
 
 #ifdef __ANDROID__
+#include <jni.h>
+#include <mutex>
 #include <unistd.h>
 #endif
 
@@ -324,6 +326,33 @@ void print_faults(Game& game) {
 }
 
 }  // namespace
+
+#ifdef __ANDROID__
+namespace {
+
+struct VirtualPadEvent {
+    bool is_axis;
+    int code;
+    int value;
+};
+
+std::mutex g_virtual_pad_mutex;
+std::vector<VirtualPadEvent> g_virtual_pad_queue;
+
+}  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_crusader_noremorse_CrusaderActivity_nativePadButton(JNIEnv*, jclass, jint button, jboolean pressed) {
+    const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
+    g_virtual_pad_queue.push_back({false, static_cast<int>(button), pressed ? 1 : 0});
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_crusader_noremorse_CrusaderActivity_nativePadAxis(JNIEnv*, jclass, jint axis, jint value) {
+    const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
+    g_virtual_pad_queue.push_back({true, static_cast<int>(axis), static_cast<int>(value)});
+}
+#endif
 
 // @orig none: command line and SDL start-up of the port
 int main(int argc, char** argv) {
@@ -799,6 +828,21 @@ int main(int argc, char** argv) {
             last = now;
             fps = fps * 0.95 + (seconds > 0 ? 0.05 / seconds : 0);
 
+            #ifdef __ANDROID__
+            {
+                std::vector<VirtualPadEvent> vpad;
+                {
+                    const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
+                    vpad.swap(g_virtual_pad_queue);
+                }
+                for (const VirtualPadEvent& ve : vpad) {
+                    if (ve.is_axis) gamepad.inject_axis(ve.code, ve.value);
+                    else gamepad.inject_button(ve.code, ve.value != 0);
+                }
+            }
+            #endif
+
+            
             gamepad.update(SDL_GetTicks());
             gamepad.set_menu(!game.mouse_in_play());
             gamepad.set_capture(game.waiting_for_pad());
