@@ -365,6 +365,7 @@ int main(int argc, char** argv) {
     fullscreen = true;
     auto_save_names = true;
     offline = true;
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
 
     for (int i = 1; i < argc; ++i) {
