@@ -2,49 +2,6 @@
 // camera moves with the arrow keys).
 //
 //   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--laser | --laser-green [--turn N]] [--load FILE] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
-//
-// With --png, runs N frames of 1/60 s without a window, moving the camera by
-// (DX, DY) usecode units per frame or making the player walk, and writes the
-// last frame; --wav also writes the sound mixed meanwhile. --new-game starts
-// the first mission instead of loading a saved game. --use uses an item
-// (as Enter on the selected item) before the first frame, --hit shoots
-// one (200 damage of fire type 2, from the player). --movie plays a
-// cutscene (FLICS/NAME.AVI, as MovieGump::I_playMovieCutscene) right away,
-// --movie-overlay as I_playMovieOverlay. --save-to writes a saved game of
-// the state after the frames to FILE (named after it), e.g. with --map and
-// --egg to make a save at a teleport egg.
-// Online news and update notice (core/news.hpp): --offline leaves them out;
-// --check-online fetches them, prints what the main menu would show and
-// exits; --online-from DIR reads DIR/release.json (the GitHub API's answer)
-// and DIR/news.json instead of the network, as if the player agreed
-// (--online-ask: as if not asked yet); --menu-news, with --png, opens the
-// news from the menu.
-// --laser switches the laser sight on (laser_sight.hpp, --laser-green: a green
-// one) and draws it on the
-// picture; --turn N then holds the right arrow (N > 0) or the left (N < 0)
-// for the last |N| frames, turning the aim. --load FILE loads that saved game
-// instead of a slot.
-// --perf shows the performance overlay from the start (F11 switches it in
-// play): where a frame's time goes, the 3D lighting's part step by step.
-// --original shows the original display (F3 switches it in play: the
-// display enhancements hidden, Game::toggle_original_view).
-// Self-update (core/self_update.hpp): the update line of the main menu installs
-// the new version and restarts the game. --port-version V makes the program
-// believe it is that version (to test with --online-from, whose DIR then also
-// holds the files of the release: its assets are read there by name);
-// --install-update DIR installs the latest release from the network into the
-// folder DIR (which holds an install, e.g. a copy of this one), prints the
-// steps and exits, without restarting.
-// --mod loads a folder made by the level editor (crusader-no-remorse-editor): its
-// files replace those of the data. --map starts a new game on that map, on
-// its teleport egg E (frame 1, quality low byte E; 0x1E by default, where
-// every mission starts). --auto-save-names (the PortMaster launcher, for
-// consoles without a keyboard): the save screens propose the date and time
-// as the name, confirmed with the pad's A.
-//
-// Controls of the original (CRUSADER.C 12CF): arrows (shift runs), keypad,
-// Ctrl / Alt moves; see engine/world/avatar_mover.hpp. Escape opens the menu
-// (keyboard or left mouse button; "quit" leaves).
 
 #include "core/iso_image.hpp"
 #include "core/language.hpp"
@@ -69,8 +26,14 @@
 #include "platform/sdl_input.hpp"
 #include "platform/sdl_presenter.hpp"
 
+#ifndef __ANDROID__
 #define SDL_MAIN_HANDLED
+#endif
 #include <SDL.h>
+
+#ifdef __ANDROID__
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -247,9 +210,6 @@ void open_url(const std::string& url) {
 // corner of the screen. Drawn over the world, so never lit.
 class PerfOverlay {
 public:
-    // One frame's milliseconds: the game's update, the world drawn (with the
-    // lighting's capture), the lighting's shade, the picture presented (with
-    // the wait for the screen's refresh when vsync is on).
     struct Frame {
         double total = 0, update = 0, draw = 0, light = 0, present = 0;
     };
@@ -302,7 +262,6 @@ public:
     // `extra`: lines under the figures (quality, view size, GPU).
     // @orig none: port's performance overlay
     void draw(Surface8& screen, const FontSet& fonts, const Palette& palette, const std::vector<std::string>& extra) const {
-        // The brightest and darkest colours that do not cycle (palette_cycle.hpp).
         int bright = 15, dark = 0;
         const auto lum = [&](int i) {
             const Rgb& c = palette.colors[i];
@@ -368,7 +327,9 @@ void print_faults(Game& game) {
 
 // @orig none: command line and SDL start-up of the port
 int main(int argc, char** argv) {
+#ifndef __ANDROID__
     SDL_SetMainReady();
+#endif
     // The file this program runs from, before anything renames it (an update).
     const std::filesystem::path exe = current_executable();
     std::string port_version = CRUSADER_VERSION;  // --port-version
@@ -379,11 +340,11 @@ int main(int argc, char** argv) {
     int save = 1, frames = 0;
     bool new_game = false, save_given = false, fullscreen = false, debug_title = false, auto_save_names = false;
     int png_width = Game::kScreenWidth, png_height = Game::kScreenHeight;
-    bool classic = false;  // --classic: the original 640 x 480 view, stretched to the window
-    bool lighting = false;  // --lighting: the 3D lighting on for this run (GameConfig::lighting)
-    bool cpu_lighting = false;  // --cpu-lighting: the 3D lighting on the processor, not the GPU
-    bool perf = false;          // --perf: the performance overlay shown from the start (F11 switches it)
-    bool original_view = false; // --original: the original display (F3 in play), for before / after pictures
+    bool classic = false;
+    bool lighting = false;
+    bool cpu_lighting = false;
+    bool perf = false;
+    bool original_view = false;
     bool laurie = false;
     double gamma = 1.0;
     std::int32_t scroll_x = 0, scroll_y = 0;
@@ -393,12 +354,19 @@ int main(int argc, char** argv) {
     bool walk = false, fire = false, menu = false, menu_load = false, menu_credits = false, menu_options = false, menu_gamepad = false, menu_display = false,
          menu_new = false, menu_no_limit = false, menu_news = false;
     bool offline = false, online_ask = false;
-    std::filesystem::path online_from;  // --online-from DIR: release.json and news.json, not the network
+    std::filesystem::path online_from;
     std::string png, wav, movie;
-    std::filesystem::path save_to;  // --save-to FILE: the state after the frames, saved there
+    std::filesystem::path save_to;
     int use = 0;
-    int hit = 0;  // --hit ID: the item shot (200 damage of fire type 2, from the player) before the frames
+    int hit = 0;
     MovieKind movie_kind = MovieKind::kCutscene;
+
+#ifdef __ANDROID__
+    fullscreen = true;
+    auto_save_names = true;
+    offline = true;
+#endif
+
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("crusader-no-remorse %s\n", CRUSADER_VERSION);
@@ -414,10 +382,10 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) start_map = std::stoi(argv[++i], nullptr, 0), new_game = true;
         else if (std::strcmp(argv[i], "--egg") == 0 && i + 1 < argc) start_egg = std::stoi(argv[++i], nullptr, 0);
         else if (std::strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
-        else if (std::strcmp(argv[i], "--auto-save-names") == 0) auto_save_names = true;  // consoles without a keyboard
-        else if (std::strcmp(argv[i], "--debug-title") == 0) debug_title = true;  // diagnostics in the window title
+        else if (std::strcmp(argv[i], "--auto-save-names") == 0) auto_save_names = true;
+        else if (std::strcmp(argv[i], "--debug-title") == 0) debug_title = true;
         else if (std::strcmp(argv[i], "--classic") == 0) classic = true;
-        else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) {  // with --png: the screen's size, e.g. 960x540
+        else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             std::sscanf(argv[++i], "%dx%d", &png_width, &png_height);
         }
         else if (std::strcmp(argv[i], "--gamma") == 0 && i + 1 < argc) gamma = std::stod(argv[++i]);
@@ -457,26 +425,36 @@ int main(int argc, char** argv) {
             scroll_x = std::stoi(argv[++i]);
             scroll_y = std::stoi(argv[++i]);
         }
-        else if (std::strncmp(argv[i], "-laurie", 7) == 0) laurie = true;  // CRUSYS_1050_093D: the cheats enabled
+        else if (std::strncmp(argv[i], "-laurie", 7) == 0) laurie = true;
         else if (std::filesystem::path p = argv[i]; is_disc_image(p)) iso = p;
         else data = argv[i];
     }
 
+#ifdef __ANDROID__
+    {
+        std::filesystem::path base_dir = data.is_absolute() ? data.parent_path() : std::filesystem::path();
+        if (base_dir.empty()) {
+            if (const char* ext = SDL_AndroidGetExternalStoragePath()) base_dir = ext;
+            else if (const char* internal = SDL_AndroidGetInternalStoragePath()) base_dir = internal;
+        }
+        if (!base_dir.empty()) {
+            chdir(base_dir.c_str());
+            if (!data.is_absolute()) data = base_dir / data;
+        }
+    }
+#endif
+
     if (!install_update_dir.empty()) {
-        SDL_Init(SDL_INIT_TIMER);  // SDL_Delay
+        SDL_Init(SDL_INIT_TIMER);
         return install_update(install_update_dir, exe.filename().string());
     }
 
     try {
-        // The data folder holds an install of the game, or an ISO of the CD
-        // that is extracted into it on the first launch.
         prepare_game_data(data, iso);
         if (!std::filesystem::exists(data / "STATIC")) {
             throw std::runtime_error("no game data in '" + data.string() +
                                      "': copy the files of an install of the game (French 1.08, US 1.23 or English 1.01) there, or its .iso image (GAME.GOG in the GOG release)");
         }
-        // The language files (port addition): the "languages" folder next to
-        // the executable, else in the current folder.
         {
             std::filesystem::path languages = "languages";
             if (char* base = SDL_GetBasePath()) {
@@ -486,10 +464,6 @@ int main(int argc, char** argv) {
             }
             set_languages_dir(languages);
         }
-        // The No Regret data (port addition, GitHub issue #25,
-        // core/no_regret.hpp): after CRUSADER.CFG's "noregret", the "noregret"
-        // folder next to the executable, then in the current folder, then the
-        // "isos" folders likewise.
         {
             std::vector<std::filesystem::path> dirs;
             std::filesystem::path beside;
@@ -503,9 +477,6 @@ int main(int argc, char** argv) {
             dirs.push_back("isos");
             set_no_regret_dirs(std::move(dirs));
         }
-        // The ceiling lights (port addition, engine/world/ceiling_lights.hpp):
-        // the "ceiling_lights" folder of the mod, then the one next to the
-        // executable, else in the current folder.
         {
             std::vector<std::filesystem::path> dirs;
             if (!mod.empty()) dirs.push_back(mod / "ceiling_lights");
@@ -516,18 +487,11 @@ int main(int argc, char** argv) {
             dirs.push_back("ceiling_lights");
             set_ceiling_lights_dirs(std::move(dirs));
         }
-        // SDL_Quit runs last, after the destructors of the window, the audio, the
-        // controller and the GPU lighting, which still call SDL (and the GL library
-        // it unloads): closing the controller after SDL_Quit crashed with
-        // sdl2-compat (SDL3) on exit (issue #23), deleting the GL objects after it
-        // crashed too (issue #28). Declared first, so destroyed last.
         struct SdlQuitLast {
             ~SdlQuitLast() { SDL_Quit(); }
         } sdl_quit_last;
         Game game(data, {}, mod);
         game.set_port_version(port_version);
-        // The online news and update notice (port addition): in play, from
-        // the network once the player agreed; --online-from reads files.
         if (!online_from.empty()) {
             game.config().check_updates = online_ask ? -1 : 1;
             game.enable_online(
@@ -541,21 +505,18 @@ int main(int argc, char** argv) {
         } else if (!offline && png.empty()) {
             game.enable_online([](const std::string& url) { return http_get(url); }, open_url);
         }
-        // The self-update (port addition): the folder of the executable; first
-        // the files an earlier update left (its ".old" files, now unused).
+#ifndef __ANDROID__
         if (!exe.empty() && !offline && png.empty()) {
             clean_after_update(exe.parent_path());
             game.enable_self_update(update_hooks(online_from), exe.parent_path(), exe.filename().string(),
                                     platform_archive_suffix());
-        } else if (!exe.empty() && !online_from.empty()) {  // tools: no thread
+        } else if (!exe.empty() && !online_from.empty()) {
             game.enable_self_update(update_hooks(online_from), exe.parent_path(), exe.filename().string(),
                                     platform_archive_suffix(), true);
         }
+#endif
 
         if (lighting) game.config().lighting = true;
-        // The 3D lighting on the GPU when there is one (else on the processor),
-        // made the first time the option is on; --cpu-lighting keeps it on the
-        // processor.
         std::unique_ptr<GlLighting> lighting_gpu;
         bool lighting_gpu_tried = cpu_lighting;
         auto start_lighting_gpu = [&] {
@@ -580,9 +541,6 @@ int main(int argc, char** argv) {
         }
         if (start_map > 0) game.set_start(start_map, static_cast<std::uint16_t>(start_egg));
         if (laurie) game.enable_cheats();
-        // No game asked for: the start-up, as when the original is launched
-        // (the movies, then the menu). The tools (--png, --movie) keep
-        // loading save 1.
         const bool start_up = !new_game && !save_given && png.empty() && movie.empty();
         if (new_game) game.new_game(0);
         else if (start_up) game.start_up();
@@ -596,28 +554,22 @@ int main(int argc, char** argv) {
         RenderStats stats;
 
         if (!png.empty()) {
-            // --walk: the up arrow is held for the whole run.
             if (walk) game.key(0x48, true, true, 0);
             game.capture_sound(!wav.empty());
             if (use) use_item(game.world(), static_cast<ObjId>(use));
             if (hit) apply_damage(game.kernel(), game.world(), game.animations(), static_cast<ObjId>(hit), 1, 0, 200, 2);
             for (int i = 0; i < frames; ++i) {
                 if (scroll_x || scroll_y) game.move_camera(scroll_x, scroll_y);
-                // --fire: space tapped every 40 frames
                 if (fire && i % 40 == 0) {
                     game.key(0x39, false, true, 0, ' ');
                     game.key(0x39, false, false, 0);
                 }
-                // --turn: an arrow held for the last |N| frames.
                 if (turn != 0 && i == frames - std::abs(turn)) game.key(turn > 0 ? 0x4D : 0x4B, true, true, 0);
                 game.update(kFrameUs);
-                // The lighting's smoke starts from what each frame shows, as in play.
                 if (lighting) game.render(screen, &stats);
             }
             if (!wav.empty()) write_wav(wav, game.captured_sound(), AsylumMixer::kMixRate);
             if (!save_to.empty()) {
-                // Saved in slot 1 of a scratch folder (the game's own slots
-                // untouched), then moved to FILE.
                 const auto dir = std::filesystem::temp_directory_path() / "crusader-save-to";
                 std::filesystem::remove_all(dir);
                 std::filesystem::create_directories(dir);
@@ -627,11 +579,11 @@ int main(int argc, char** argv) {
                 std::filesystem::copy_file(dir / "SAVEGAME.1", save_to, std::filesystem::copy_options::overwrite_existing);
                 std::filesystem::remove_all(dir);
             }
-            if (menu) {  // --menu: Escape, as pressed in play
+            if (menu) {
                 game.key(0x01, false, true, 0, 0x1B);
                 game.mouse_move(320, 240);
             }
-            if (menu_news) {  // right to "options", up to "news", Enter
+            if (menu_news) {
                 for (const std::uint8_t scancode : {std::uint8_t{0x4D}, std::uint8_t{0x48}}) {
                     game.key(scancode, true, true, 0);
                     game.key(scancode, true, false, 0);
@@ -639,30 +591,30 @@ int main(int argc, char** argv) {
                 game.key(0x1C, false, true, 0, 0x0D);
                 game.key(0x1C, false, false, 0);
             }
-            if (menu_load) {  // then down to "load" and Enter
+            if (menu_load) {
                 game.key(0x50, true, true, 0);
                 game.key(0x1C, false, true, 0, 0x0D);
             }
-            if (menu_credits || menu_no_limit) {  // right, down to "crusader / no limit"
+            if (menu_credits || menu_no_limit) {
                 game.key(0x4D, true, true, 0);
                 game.key(0x4D, true, false, 0);
                 game.key(0x50, true, true, 0);
                 game.key(0x50, true, false, 0);
             }
-            if (menu_credits) {  // down to "credits", Enter, then --frames N
+            if (menu_credits) {
                 game.key(0x50, true, true, 0);
                 game.key(0x50, true, false, 0);
                 game.key(0x1C, false, true, 0, 0x0D);
                 game.key(0x1C, false, false, 0);
                 for (int i = 0; i < frames; ++i) game.update(kFrameUs);
             }
-            if (menu_options) {  // right to "options", Enter
+            if (menu_options) {
                 game.key(0x4D, true, true, 0);
                 game.key(0x4D, true, false, 0);
                 game.key(0x1C, false, true, 0, 0x0D);
                 game.key(0x1C, false, false, 0);
             }
-            if (menu_gamepad || menu_display) {  // then the enhancements button, clicked
+            if (menu_gamepad || menu_display) {
                 game.mouse_move(440, 330);
                 game.mouse_button(1, true, 440, 330);
                 game.mouse_button(1, false, 440, 330);
@@ -670,16 +622,16 @@ int main(int argc, char** argv) {
                     game.key(scancode, scancode != 0x1C, true, 0, ascii);
                     game.key(scancode, scancode != 0x1C, false, 0);
                 };
-                if (menu_display) press(0x50, 0);  // down to DISPLAY
-                press(0x1C, 0x0D);                 // the page (CONTROLS first)
-                if (menu_gamepad) press(0x1C, 0x0D);  // CONTROLLER, first on it
+                if (menu_display) press(0x50, 0);
+                press(0x1C, 0x0D);
+                if (menu_gamepad) press(0x1C, 0x0D);
             }
-            if (menu_new) {  // Enter on "new game": the difficulty screen
+            if (menu_new) {
                 game.key(0x1C, false, true, 0, 0x0D);
                 game.key(0x1C, false, false, 0);
             }
             game.render(screen, &stats);
-            if (perf) {  // what the overlay looks like (its figures: those of the last frame)
+            if (perf) {
                 PerfOverlay overlay;
                 std::vector<std::uint32_t> lit;
                 const std::uint64_t t0 = SDL_GetPerformanceCounter();
@@ -710,30 +662,23 @@ int main(int argc, char** argv) {
             return game.machine().faults().empty() ? 0 : 2;
         }
 
-        // The options screen saves its settings, as the original does.
         game.set_config_file(data / "CRUSADER.CFG");
-        // The window mode the player last chose with Alt+Enter (issue #40).
         if (game.config().fullscreen) fullscreen = true;
         SdlPresenter presenter(kWindowTitle, Game::kScreenWidth, Game::kScreenHeight, 2, fullscreen);
         presenter.set_gamma(gamma);
-        install_real_shift();  // Windows: Shift + keypad with Num Lock on (issue #14)
+        install_real_shift();
+#ifndef __ANDROID__
         if (!classic && !fullscreen) presenter.maximize();
-        // Started in fullscreen: the first return to a window is maximised too
-        // (SDL would give back the small window it was created with).
+#endif
         bool maximize_on_window = !classic && fullscreen;
-        // Native resolution: the game is drawn at the largest whole fraction of
-        // the window that is still 640 x 480 or more, so the pixels keep their
-        // shape and a wider window shows more of the surroundings.
-        std::vector<std::uint32_t> lit;  // the lit frame (GameConfig::lighting)
+        std::vector<std::uint32_t> lit;
         auto fit_screen = [&]() {
             int w = 0, h = 0;
             presenter.output_size(&w, &h);
             if (classic || !game.config().native_resolution) w = Game::kScreenWidth, h = Game::kScreenHeight;
-            // Pixel size in hundredths: the biggest the window allows (x1 at least), then
-            // the one chosen (x1.5 fits a 1360 x 768 screen, where the whole multiple is 1).
             const int limit = std::max(100, std::min(w * 100 / Game::kScreenWidth, h * 100 / Game::kScreenHeight));
             game.set_view_zoom_limit(limit);
-            int scale = limit / 100 * 100;  // AUTO: whole multiples only
+            int scale = limit / 100 * 100;
             if (const int zoom = game.config().view_zoom_pct) scale = zoom <= limit ? zoom : scale;
             const int vw = std::max(Game::kScreenWidth, w * 100 / scale), vh = std::max(Game::kScreenHeight, h * 100 / scale);
             if (vw != screen.width || vh != screen.height) {
@@ -746,22 +691,16 @@ int main(int argc, char** argv) {
             audio = std::make_unique<SdlAudio>(game.audio()->mixer);
             game.set_audio_device(audio->ok());
         }
-        SDL_ShowCursor(SDL_DISABLE);  // the game draws its own cursor
-        // In play the game puts the mouse back at (320, 200) after each move
-        // (world_mouse.hpp): SDL's relative mode gives the same motion
-        // without warping the system pointer.
+        SDL_ShowCursor(SDL_DISABLE);
         bool relative_mouse = false;
         Gamepad gamepad;
         gamepad.init();
         game.set_vibration_handler([&gamepad](std::uint16_t low, std::uint16_t high, std::uint32_t duration) {
             gamepad.rumble(low, high, duration);
         });
-        const bool pad_debug = std::getenv("CRUSADER_PAD_DEBUG") != nullptr;  // see sdl_gamepad.cpp
-        // Unbuffered: MSVC has no line buffering (_IOLBF is full buffering) and
-        // rejects a size of 0 with it, which ended the game at once.
+        const bool pad_debug = std::getenv("CRUSADER_PAD_DEBUG") != nullptr;
         if (pad_debug) std::setvbuf(stdout, nullptr, _IONBF, 0);
         gamepad.set_settings(&game.config().pad);
-        // The player's keyboard and mouse bindings (issue #34).
         KeyRemap remap;
         remap.set_settings(&game.config().keys);
         key_char_hook = &key_char;
@@ -776,18 +715,21 @@ int main(int argc, char** argv) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 remap.set_play(game.mouse_in_play());
-                if (ev.type == SDL_QUIT) running = false;
+                if (ev.type == SDL_QUIT || ev.type == SDL_APP_TERMINATING) running = false;
+#ifdef __ANDROID__
+                if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.scancode == SDL_SCANCODE_AC_BACK) {
+                    if (!ev.key.repeat) game.key(0x01, false, ev.type == SDL_KEYDOWN, 0, 0x1B);
+                    continue;
+                }
+#endif
                 if (gamepad.feed(ev)) {
                     if (gamepad.quit_requested()) running = false;
                     continue;
                 }
-                // F11: the performance overlay on / off, not sent to the game.
                 if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) perf = !perf;
                     continue;
                 }
-                // Alt+Enter: fullscreen on / off, not sent to the game; the
-                // next start opens the same way (issue #40).
                 if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.sym == SDLK_RETURN &&
                     (ev.key.keysym.mod & KMOD_ALT)) {
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
@@ -800,8 +742,6 @@ int main(int argc, char** argv) {
                     }
                     continue;
                 }
-                // The keyboard screen waits for an input to bind: the next key
-                // (but Escape, which cancels) or mouse button goes to it.
                 if (game.waiting_for_key()) {
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode != SDL_SCANCODE_ESCAPE) {
                         if (auto k = translate_key(ev)) {
@@ -821,7 +761,6 @@ int main(int argc, char** argv) {
                     for (const KeyEvent& r : remap.key(*k)) game.key(r.scancode, r.extended, r.pressed, r.flags, r.ascii);
                 }
                 if (auto m = translate_mouse(ev)) {
-                    // A mouse button bound to an action sends its key instead.
                     if (m->kind != MouseEvent::Kind::Move) {
                         std::vector<KeyEvent> keys;
                         if (remap.mouse_button(m->button, m->kind == MouseEvent::Kind::ButtonDown, &keys)) {
@@ -833,7 +772,7 @@ int main(int argc, char** argv) {
                         const bool move = m->kind == MouseEvent::Kind::Move;
                         m->x = game.cursor().x() + (move ? m->dx : 0);
                         m->y = game.cursor().y() + (move ? m->dy : 0);
-                    } else {  // the menus are 640 x 480, centred in the screen
+                    } else {
                         m->x -= game.ui_x();
                         m->y -= game.ui_y();
                     }
@@ -846,15 +785,14 @@ int main(int argc, char** argv) {
             last = now;
             fps = fps * 0.95 + (seconds > 0 ? 0.05 / seconds : 0);
 
-            // The controller: A/B confirm/cancel in menus, its stick moves the mouse.
-            gamepad.update(SDL_GetTicks());  // the sticks, now that both axes of each are in
+            gamepad.update(SDL_GetTicks());
             gamepad.set_menu(!game.mouse_in_play());
             gamepad.set_capture(game.waiting_for_pad());
             gamepad.set_directional(game.config().directional_move);
             gamepad.set_directional_aim(game.config().directional_aim);
             gamepad.set_weapon_out(game.weapon_out());
             double aim_deg = 0;
-            const bool aim_pushed = gamepad.aim_stick(&aim_deg);  // (argument order is unspecified)
+            const bool aim_pushed = gamepad.aim_stick(&aim_deg);
             game.set_aim_stick(aim_pushed, aim_deg);
             for (int b : gamepad.take_captured()) game.pad_button(b);
             for (const KeyEvent& k : gamepad.take_keys()) {
@@ -869,19 +807,19 @@ int main(int argc, char** argv) {
             game.update(static_cast<std::uint32_t>(seconds * 1'000'000));
             frame_times.update = ms(t_update, SDL_GetPerformanceCounter());
             if (game.quit_requested()) running = false;
+#ifndef __ANDROID__
             if (game.mouse_in_play() != relative_mouse) {
                 relative_mouse = game.mouse_in_play();
                 SDL_SetRelativeMouseMode(relative_mouse ? SDL_TRUE : SDL_FALSE);
-                // Back in a menu: the system pointer where the game's is.
                 if (!relative_mouse) presenter.warp_mouse(game.cursor().x() + game.ui_x(), game.cursor().y() + game.ui_y());
             }
+#endif
             fit_screen();
             presenter.set_smooth(game.config().smooth_scaling && !game.original_view());
-            start_lighting_gpu();  // when the option has just been switched on
+            start_lighting_gpu();
             const std::uint64_t t_draw = SDL_GetPerformanceCounter();
             game.render(screen, &stats);
             frame_times.draw = ms(t_draw, SDL_GetPerformanceCounter());
-            // The last frame's figures: this one's are not known yet.
             if (perf) overlay.draw(screen, game.fonts(), game.palette(), perf_details(game, screen, lighting_gpu.get()));
             if (debug_title) {
                 int ow = 0, oh = 0;
@@ -890,10 +828,8 @@ int main(int argc, char** argv) {
                 std::snprintf(size, sizeof size, "  view %dx%d in %dx%d", screen.width, screen.height, ow, oh);
                 presenter.set_title(diagnostics(game, stats, fps) + size);
             }
-            // Port addition (lighting option): the world lit in 3D, in true colour.
             const std::uint64_t t_light = SDL_GetPerformanceCounter();
             const bool lit_frame = game.render_lit(screen, lit);
-            // Port addition: the laser sight, in true colour over either.
             const bool argb_frame = game.render_laser(screen, lit, lit_frame) || lit_frame;
             const std::uint64_t t_present = SDL_GetPerformanceCounter();
             if (argb_frame) presenter.present_argb(lit.data(), screen.width, screen.height);
@@ -908,15 +844,16 @@ int main(int argc, char** argv) {
         if (!restart) return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "error: %s", e.what());
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "crusader-no-remorse", e.what(), nullptr);
         return 1;
     }
-    // An update was installed: the window, the audio and SDL are closed, the
-    // new executable takes over (core/self_update.hpp).
+#ifndef __ANDROID__
     if (!relaunch(exe, argc, argv)) {
         std::fprintf(stderr, "the update is installed, but %s could not be started again: start it by hand\n",
                      exe.string().c_str());
         return 1;
     }
+#endif
     return 0;
 }
