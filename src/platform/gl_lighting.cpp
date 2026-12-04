@@ -1072,4 +1072,20 @@ bool GlLighting::shade(const LitFrame& f, std::uint32_t* argb) {
     } else if (o.quality == LightingQuality::kHigh) {
         picture = g.program(Impl::kHigh);
     }
-    if
+    if (!picture) picture = g.program(Impl::kMedium);
+    if (!picture) return false;
+    g.set_uniforms(*picture, f, half_w, half_h);
+    g.BindFramebuffer(kFramebuffer, g.fbo);
+    g.Viewport(0, 0, f.width, f.height);
+    const std::uint64_t t1 = SDL_GetPerformanceCounter();
+    g.DrawArrays(kTriangles, 0, 3);
+    g.Finish();
+    const std::uint64_t t2 = SDL_GetPerformanceCounter();
+    g.ReadPixels(0, 0, f.width, f.height, kRgba, kUnsignedByte, argb);
+    g.BindFramebuffer(kFramebuffer, 0);
+    const std::uint64_t t3 = SDL_GetPerformanceCounter();
+    g.times = {ms(t0, t1), ms(t1, t2), ms(t2, t3)};
+    return g.GetError() == 0;
+}
+
+}  // namespace crusader
