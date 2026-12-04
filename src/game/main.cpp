@@ -32,6 +32,7 @@
 #include <SDL.h>
 
 #ifdef __ANDROID__
+#include <SDL_system.h>
 #include <jni.h>
 #include <mutex>
 #include <unistd.h>
@@ -352,6 +353,25 @@ Java_org_crusader_noremorse_CrusaderActivity_nativePadAxis(JNIEnv*, jclass, jint
     const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
     g_virtual_pad_queue.push_back({true, static_cast<int>(axis), static_cast<int>(value)});
 }
+#ifdef __ANDROID__
+void notify_android_ui_state(bool in_play, bool physical_pad) {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    if (cls) {
+        jmethodID mid = env->GetMethodID(cls, "onGameUiStateChanged", "(ZZ)V");
+        if (mid) {
+            env->CallVoidMethod(activity, mid, in_play ? JNI_TRUE : JNI_FALSE,
+                                physical_pad ? JNI_TRUE : JNI_FALSE);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+    }
+    env->DeleteLocalRef(activity);
+}
+#endif
+
 #endif
 
 // @orig none: command line and SDL start-up of the port
@@ -755,6 +775,14 @@ int main(int argc, char** argv) {
         const auto ms = [freq](std::uint64_t from, std::uint64_t to) { return 1000.0 * double(to - from) / freq; };
         bool running = true;
         while (running) {
+        #ifdef __ANDROID__
+            bool ui_state_sent = false;
+            bool last_in_play = false;
+            bool last_physical_pad = false;
+            bool vpad_aim_was_active = false;
+            int vpad_right_x = 0, vpad_right_y = 0;
+        #endif
+        bool running = true;
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 remap.set_play(game.mouse_in_play());
@@ -836,11 +864,35 @@ int main(int argc, char** argv) {
                     vpad.swap(g_virtual_pad_queue);
                 }
                 for (const VirtualPadEvent& ve : vpad) {
-                    if (ve.is_axis) gamepad.inject_axis(ve.code, ve.value);
-                    else gamepad.inject_button(ve.code, ve.value != 0);
+                    if (ve.is_axis) {
+                        if (ve.code == SDL_CONTROLLER_AXIS_RIGHTX) vpad_right_x = ve.value;
+                        else if (ve.code == SDL_CONTROLLER_AXIS_RIGHTY) vpad_right_y = ve.value;
+                        gamepad.inject_axis(ve.code, ve.value);
+                    } else {
+                        gamepad.inject_button(ve.code, ve.value != 0);
+                    }
+                }
+                // Ready the weapon on the rising edge of the virtual aim stick even if
+                // Directional Aim is turned off (when Directional Aim is on, draw_on_aim handles it).
+                const bool vpad_aim_now = (vpad_right_x != 0 || vpad_right_y != 0);
+                if (vpad_aim_now && !vpad_aim_was_active && game.mouse_in_play() && !game.weapon_out() &&
+                    game.config().draw_on_aim && !game.config().directional_aim) {
+                    game.key(0x39, false, true, 0, ' ');
+                    game.key(0x39, false, false, 0);
+                }
+                vpad_aim_was_active = vpad_aim_now;
+
+                const bool cur_in_play = game.mouse_in_play();
+                const bool cur_physical_pad = gamepad.connected();
+                if (!ui_state_sent || cur_in_play != last_in_play || cur_physical_pad != last_physical_pad) {
+                    ui_state_sent = true;
+                    last_in_play = cur_in_play;
+                    last_physical_pad = cur_physical_pad;
+                    notify_android_ui_state(cur_in_play, cur_physical_pad);
                 }
             }
             #endif
+
 
             
             gamepad.update(SDL_GetTicks());
