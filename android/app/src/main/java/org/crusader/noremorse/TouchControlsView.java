@@ -65,6 +65,7 @@ public class TouchControlsView extends View {
     private static final String KEY_SCALE = "scale_pct";
     private static final String KEY_ALPHA = "alpha_pct";
     private static final String POS_PREFIX = "pos_";
+    private static final int DEFAULT_SCALE = 140;
 
     private enum ActionType { PAD_BUTTON, PAD_TRIGGER, KEY_CODE, UI_ACTION }
 
@@ -170,7 +171,7 @@ public class TouchControlsView extends View {
         setFocusableInTouchMode(false);
 
         prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        scalePct = clamp(prefs.getInt(KEY_SCALE, 100), 60, 150);
+        scalePct = clamp(prefs.getInt(KEY_SCALE, DEFAULT_SCALE), 60, 180);
         alphaPct = clamp(prefs.getInt(KEY_ALPHA, 70), 25, 100);
 
         fillIdle.setStyle(Paint.Style.FILL);
@@ -264,8 +265,8 @@ public class TouchControlsView extends View {
         float fh = h;
         float scale = scalePct / 100f;
         float u = Math.min(fh * 0.11f, fw * 0.062f) * scale;
-        float marginX = Math.max(fh * 0.025f, fw * 0.015f);
-        float marginY = fh * 0.022f;
+        float marginX = Math.max(fh * 0.06f, fw * 0.045f);
+        float marginY = fh * 0.1f;
         float gap = u * 0.15f;
         cornerRadius = u * 0.18f;
 
@@ -629,7 +630,7 @@ public class TouchControlsView extends View {
         for (String key : prefs.getAll().keySet()) {
             if (key.startsWith(POS_PREFIX)) ed.remove(key);
         }
-        scalePct = 100;
+        scalePct = DEFAULT_SCALE;
         alphaPct = 70;
         ed.putInt(KEY_SCALE, scalePct).putInt(KEY_ALPHA, alphaPct).apply();
         applyAlpha();
@@ -640,7 +641,7 @@ public class TouchControlsView extends View {
     }
 
     private void updatePrefs(int newScale, int newAlpha) {
-        int clampedScale = clamp(newScale, 60, 150);
+        int clampedScale = clamp(newScale, 60, 180);
         int clampedAlpha = clamp(newAlpha, 25, 100);
         boolean scaleChanged = clampedScale != scalePct;
         scalePct = clampedScale;
