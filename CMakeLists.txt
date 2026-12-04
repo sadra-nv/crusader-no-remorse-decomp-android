@@ -11,26 +11,34 @@ else()
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-# SDL2: use the system package when available (Linux distros), otherwise build it.
-find_package(SDL2 CONFIG QUIET)
-if(NOT SDL2_FOUND)
-  include(FetchContent)
-  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-  set(SDL_STATIC ON CACHE BOOL "" FORCE)
+# SDL2: shared build from third_party/SDL2 on Android; system package or FetchContent elsewhere.
+if(ANDROID)
+  set(SDL_SHARED ON CACHE BOOL "" FORCE)
+  set(SDL_STATIC OFF CACHE BOOL "" FORCE)
   set(SDL_TEST OFF CACHE BOOL "" FORCE)
-  # Two mirrors of the same tarball: GitHub's release CDN sometimes fails (HTTP 618),
-  # and the hash makes sure both serve identical bytes.
-  FetchContent_Declare(SDL2
-    URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
-        https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
-    URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(SDL2)
-endif()
-if(TARGET SDL2::SDL2-static)
-  set(SDL2_TARGET SDL2::SDL2-static)
-else()
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2${CMAKE_BINARY_DIR}/SDL2)
   set(SDL2_TARGET SDL2::SDL2)
+else()
+  find_package(SDL2 CONFIG QUIET)
+  if(NOT SDL2_FOUND)
+    include(FetchContent)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    # Two mirrors of the same tarball: GitHub's release CDN sometimes fails (HTTP 618),
+    # and the hash makes sure both serve identical bytes.
+    FetchContent_Declare(SDL2
+      URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
+          https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
+      URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(SDL2)
+  endif()
+  if(TARGET SDL2::SDL2-static)
+    set(SDL2_TARGET SDL2::SDL2-static)
+  else()
+    set(SDL2_TARGET SDL2::SDL2)
+  endif()
 endif()
 
 # Game data formats, no platform dependency.
@@ -153,76 +161,7 @@ add_library(crusader_engine
 find_package(Threads REQUIRED)
 target_link_libraries(crusader_engine PUBLIC crusader_core Threads::Threads)
 
-# Platform layer (replaces SUPERVGA/VPORT/BASEPAL hardware access).
-add_library(crusader_platform
-  src/platform/sdl_presenter.cpp
-  src/platform/sdl_input.cpp
-  src/platform/real_shift.cpp
-  src/platform/sdl_gamepad.cpp
-  src/platform/key_remap.cpp
-  src/platform/sdl_audio.cpp
-  src/platform/gl_lighting.cpp
-  src/platform/http_get.cpp
-  src/platform/process.cpp)
-target_link_libraries(crusader_platform PUBLIC crusader_engine ${SDL2_TARGET})
-# The online news (http_get.cpp): WinHTTP on Windows, libcurl loaded at run time elsewhere.
-if(WIN32)
-  target_link_libraries(crusader_platform PRIVATE winhttp)
-else()
-  target_link_libraries(crusader_platform PRIVATE ${CMAKE_DL_LIBS})
-endif()
-
-# The game without platform code (testable headless), and its executable.
-add_library(crusader_game src/game/game.cpp)
-target_link_libraries(crusader_game PUBLIC crusader_engine crusader_editor_core)
-
-if(WIN32)
-  # Embed the application icon (Explorer, taskbar, window title bar).
-  add_executable(crusader src/game/main.cpp src/game/res/crusader.rc)
-else()
-  add_executable(crusader src/game/main.cpp)
-endif()
-target_link_libraries(crusader PRIVATE crusader_game crusader_platform)
-# The released executable names the episode (the No Regret port ships crusader-no-regret).
-set_target_properties(crusader PROPERTIES OUTPUT_NAME crusader-no-remorse)
-# Set by the release pipeline (semantic version, without the leading "v").
-set(CRUSADER_VERSION "0.0.0-dev" CACHE STRING "Version reported by crusader --version")
-configure_file(src/game/version.hpp.in ${CMAKE_BINARY_DIR}/generated/crusader_version.hpp @ONLY)
-target_include_directories(crusader PRIVATE ${CMAKE_BINARY_DIR}/generated)
-# The language files (languages/), next to the executable.
-add_custom_command(TARGET crusader POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/languages $<TARGET_FILE_DIR:crusader>/languages)
-# The ceiling lights (ceiling_lights/: the lamps of each map and their kinds,
-# editable JSON), next to the executable.
-add_custom_command(TARGET crusader POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/ceiling_lights $<TARGET_FILE_DIR:crusader>/ceiling_lights)
-
-add_executable(shapeview src/tools/shapeview.cpp)
-target_link_libraries(shapeview PRIVATE crusader_platform)
-
-add_executable(mapview src/tools/mapview.cpp)
-target_link_libraries(mapview PRIVATE crusader_engine crusader_platform)
-
-add_executable(lightview src/tools/lightview.cpp)
-target_link_libraries(lightview PRIVATE crusader_engine crusader_platform)
-
-add_executable(sortcheck src/tools/sortcheck.cpp)
-target_link_libraries(sortcheck PRIVATE crusader_engine)
-
-add_executable(ucsmoke src/tools/ucsmoke.cpp)
-target_link_libraries(ucsmoke PRIVATE crusader_engine)
-
-add_executable(diffcheck src/tools/diffcheck.cpp)
-target_link_libraries(diffcheck PRIVATE crusader_engine)
-
-add_executable(useprobe src/tools/useprobe.cpp)
-target_link_libraries(useprobe PRIVATE crusader_game)
-
-add_executable(shapedump src/tools/shapedump.cpp)
-target_link_libraries(shapedump PRIVATE crusader_core)
-
-# Level editor: the model (FIXED.DAT, GLOB.FLX, egg parameters), testable
-# without a window, and the editor itself (Dear ImGui over SDL2).
+# Level editor model (FIXED.DAT, GLOB.FLX, procedural missions — used by crusader_game).
 add_library(crusader_editor_core
   src/editor/level.cpp
   src/editor/item_semantics.cpp
@@ -236,155 +175,235 @@ add_library(crusader_editor_core
   src/editor/generator/mission.cpp)
 target_link_libraries(crusader_editor_core PUBLIC crusader_core)
 
-option(CRUSADER_BUILD_EDITOR "Build the level editor (fetches Dear ImGui)" ON)
-if(CRUSADER_BUILD_EDITOR)
-  include(FetchContent)
-  FetchContent_Declare(imgui
-    URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.8.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(imgui)
-  add_library(imgui STATIC
-    ${imgui_SOURCE_DIR}/imgui.cpp
-    ${imgui_SOURCE_DIR}/imgui_draw.cpp
-    ${imgui_SOURCE_DIR}/imgui_tables.cpp
-    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    ${imgui_SOURCE_DIR}/imgui_demo.cpp
-    ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer2.cpp)
-  target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-  target_link_libraries(imgui PUBLIC ${SDL2_TARGET})
-  # Third-party code: no warnings from it.
-  if(MSVC)
-    target_compile_options(imgui PRIVATE /W0)
-  else()
-    target_compile_options(imgui PRIVATE -w)
-  endif()
-
-  if(WIN32)
-    add_executable(crusader-editor src/editor/editor_main.cpp src/editor/editor_app.cpp src/game/res/crusader.rc)
-  else()
-    add_executable(crusader-editor src/editor/editor_main.cpp src/editor/editor_app.cpp)
-  endif()
-  target_link_libraries(crusader-editor PRIVATE crusader_editor_core crusader_engine imgui)
-  set_target_properties(crusader-editor PROPERTIES OUTPUT_NAME crusader-no-remorse-editor)
-  # F5 (test the level) starts the game executable, next to the editor.
-  target_compile_definitions(crusader-editor PRIVATE CRUSADER_GAME_EXE="$<TARGET_FILE_NAME:crusader>")
-endif()
-
-enable_testing()
-# The tests read the language files of the sources (the French texts).
-add_compile_definitions(CRUSADER_LANGUAGES_DIR="${CMAKE_SOURCE_DIR}/languages")
-# The tools and tests read the ceiling lights from the sources.
-add_compile_definitions(CRUSADER_CEILING_LIGHTS_DIR="${CMAKE_SOURCE_DIR}/ceiling_lights")
-# tests/: no game data needed, run by the GitHub CI.
-# e2e/: end-to-end tests on the original game data and on saved games, none of
-# which is in the repository. They are registered only with
-# CRUSADER_GAME_DATA_TESTS=ON, the default when the game data is found.
-set(CRUSADER_DATA_DIR "${CMAKE_SOURCE_DIR}/data" CACHE PATH "Original game data used by the e2e tests")
-set(CRUSADER_TEST_SAVES_DIR "${CMAKE_SOURCE_DIR}/private/e2e/saves" CACHE PATH "Saved games used by the e2e tests")
-if(EXISTS "${CRUSADER_DATA_DIR}/STATIC")
-    set(CRUSADER_HAVE_GAME_DATA ON)
+# Platform layer (replaces SUPERVGA/VPORT/BASEPAL hardware access).
+add_library(crusader_platform
+  src/platform/sdl_presenter.cpp
+  src/platform/sdl_input.cpp
+  src/platform/real_shift.cpp
+  src/platform/sdl_gamepad.cpp
+  src/platform/key_remap.cpp
+  src/platform/sdl_audio.cpp
+  src/platform/gl_lighting.cpp
+  src/platform/http_get.cpp
+  src/platform/process.cpp)
+target_link_libraries(crusader_platform PUBLIC crusader_engine ${SDL2_TARGET})
+# The online news (http_get.cpp): WinHTTP on Windows, libcurl loaded at run time elsewhere.
+if(ANDROID)
+  target_link_libraries(crusader_platform PRIVATE GLESv3 EGL android log ${CMAKE_DL_LIBS})
+elseif(WIN32)
+  target_link_libraries(crusader_platform PRIVATE winhttp)
 else()
-    set(CRUSADER_HAVE_GAME_DATA OFF)
-endif()
-option(CRUSADER_GAME_DATA_TESTS "Register the end-to-end tests (e2e/) that need the game data" ${CRUSADER_HAVE_GAME_DATA})
-
-add_executable(core_tests tests/core_tests.cpp)
-target_link_libraries(core_tests PRIVATE crusader_core)
-add_test(NAME core_tests COMMAND core_tests)
-
-# The language files are up to date with the sources (scripts/update_languages.py).
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_FOUND)
-  add_test(NAME language_files
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/update_languages.py --check)
+  target_link_libraries(crusader_platform PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
-# The self-update's archives, checksums and install in a scratch folder (core/self_update.hpp).
-add_executable(update_tests tests/update_tests.cpp)
-target_link_libraries(update_tests PRIVATE crusader_core)
-add_test(NAME update_tests COMMAND update_tests)
+# The game without platform code (testable headless), and its executable/library.
+add_library(crusader_game src/game/game.cpp)
+target_link_libraries(crusader_game PUBLIC crusader_engine crusader_editor_core)
 
-add_executable(kernel_tests tests/kernel_tests.cpp)
-target_link_libraries(kernel_tests PRIVATE crusader_engine)
-add_test(NAME kernel_tests COMMAND kernel_tests)
+# Set by the release pipeline (semantic version, without the leading "v").
+set(CRUSADER_VERSION "0.0.0-dev" CACHE STRING "Version reported by crusader --version")
+configure_file(src/game/version.hpp.in ${CMAKE_BINARY_DIR}/generated/crusader_version.hpp @ONLY)
 
-add_executable(input_tests tests/input_tests.cpp)
-target_link_libraries(input_tests PRIVATE crusader_platform)
-add_test(NAME input_tests COMMAND input_tests)
+if(ANDROID)
+  add_library(main SHARED src/game/main.cpp)
+  target_link_libraries(main PRIVATE crusader_game crusader_platform android log)
+  if(TARGET SDL2::SDL2main)
+    target_link_libraries(main PRIVATE SDL2::SDL2main)
+  endif()
+  target_include_directories(main PRIVATE ${CMAKE_BINARY_DIR}/generated)
+else()
+  if(WIN32)
+    # Embed the application icon (Explorer, taskbar, window title bar).
+    add_executable(crusader src/game/main.cpp src/game/res/crusader.rc)
+  else()
+    add_executable(crusader src/game/main.cpp)
+  endif()
+  target_link_libraries(crusader PRIVATE crusader_game crusader_platform)
+  # The released executable names the episode (the No Regret port ships crusader-no-regret).
+  set_target_properties(crusader PROPERTIES OUTPUT_NAME crusader-no-remorse)
+  target_include_directories(crusader PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  # The language files (languages/), next to the executable.
+  add_custom_command(TARGET crusader POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/languages$<TARGET_FILE_DIR:crusader>/languages)
+  # The ceiling lights (ceiling_lights/: the lamps of each map and their kinds,
+  # editable JSON), next to the executable.
+  add_custom_command(TARGET crusader POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/ceiling_lights$<TARGET_FILE_DIR:crusader>/ceiling_lights)
 
-add_executable(usecode_tests tests/usecode_tests.cpp)
-target_link_libraries(usecode_tests PRIVATE crusader_engine)
-add_test(NAME usecode_tests COMMAND usecode_tests)
+  add_executable(shapeview src/tools/shapeview.cpp)
+  target_link_libraries(shapeview PRIVATE crusader_platform)
 
-add_executable(world_tests tests/world_tests.cpp)
-target_link_libraries(world_tests PRIVATE crusader_engine)
-add_test(NAME world_tests COMMAND world_tests)
+  add_executable(mapview src/tools/mapview.cpp)
+  target_link_libraries(mapview PRIVATE crusader_engine crusader_platform)
 
-add_executable(ui_tests tests/ui_tests.cpp)
-target_link_libraries(ui_tests PRIVATE crusader_engine)
-add_test(NAME ui_tests COMMAND ui_tests)
+  add_executable(lightview src/tools/lightview.cpp)
+  target_link_libraries(lightview PRIVATE crusader_engine crusader_platform)
 
-add_executable(editor_tests tests/editor_tests.cpp)
-target_link_libraries(editor_tests PRIVATE crusader_editor_core)
-add_test(NAME editor_tests COMMAND editor_tests)
+  add_executable(sortcheck src/tools/sortcheck.cpp)
+  target_link_libraries(sortcheck PRIVATE crusader_engine)
 
-add_executable(audio_tests tests/audio_tests.cpp)
-target_link_libraries(audio_tests PRIVATE crusader_engine)
-add_test(NAME audio_tests COMMAND audio_tests)
+  add_executable(ucsmoke src/tools/ucsmoke.cpp)
+  target_link_libraries(ucsmoke PRIVATE crusader_engine)
 
-add_executable(core_data_tests e2e/core_data_tests.cpp)
-target_link_libraries(core_data_tests PRIVATE crusader_core)
+  add_executable(diffcheck src/tools/diffcheck.cpp)
+  target_link_libraries(diffcheck PRIVATE crusader_engine)
 
-add_executable(world_data_tests e2e/world_data_tests.cpp)
-target_link_libraries(world_data_tests PRIVATE crusader_engine)
-target_include_directories(world_data_tests PRIVATE e2e)
-target_compile_definitions(world_data_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
+  add_executable(useprobe src/tools/useprobe.cpp)
+  target_link_libraries(useprobe PRIVATE crusader_game)
 
-add_executable(audio_data_tests e2e/audio_data_tests.cpp)
-target_link_libraries(audio_data_tests PRIVATE crusader_engine)
+  add_executable(shapedump src/tools/shapedump.cpp)
+  target_link_libraries(shapedump PRIVATE crusader_core)
 
-add_executable(editor_data_tests e2e/editor_data_tests.cpp)
-target_link_libraries(editor_data_tests PRIVATE crusader_editor_core crusader_engine)
+  option(CRUSADER_BUILD_EDITOR "Build the level editor (fetches Dear ImGui)" ON)
+  if(CRUSADER_BUILD_EDITOR)
+    include(FetchContent)
+    FetchContent_Declare(imgui
+      URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.8.tar.gz
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(imgui)
+    add_library(imgui STATIC
+      ${imgui_SOURCE_DIR}/imgui.cpp
+      ${imgui_SOURCE_DIR}/imgui_draw.cpp
+      ${imgui_SOURCE_DIR}/imgui_tables.cpp
+      ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+      ${imgui_SOURCE_DIR}/imgui_demo.cpp
+      ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
+      ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp
+      ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer2.cpp)
+    target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR}${imgui_SOURCE_DIR}/backends)
+    target_link_libraries(imgui PUBLIC ${SDL2_TARGET})
+    # Third-party code: no warnings from it.
+    if(MSVC)
+      target_compile_options(imgui PRIVATE /W0)
+    else()
+      target_compile_options(imgui PRIVATE -w)
+    endif()
 
-add_executable(generator_data_tests e2e/generator_data_tests.cpp)
-target_link_libraries(generator_data_tests PRIVATE crusader_game crusader_editor_core)
-target_include_directories(generator_data_tests PRIVATE e2e)
-target_compile_definitions(generator_data_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
+    if(WIN32)
+      add_executable(crusader-editor src/editor/editor_main.cpp src/editor/editor_app.cpp src/game/res/crusader.rc)
+    else()
+      add_executable(crusader-editor src/editor/editor_main.cpp src/editor/editor_app.cpp)
+    endif()
+    target_link_libraries(crusader-editor PRIVATE crusader_editor_core crusader_engine imgui)
+    set_target_properties(crusader-editor PROPERTIES OUTPUT_NAME crusader-no-remorse-editor)
+    # F5 (test the level) starts the game executable, next to the editor.
+    target_compile_definitions(crusader-editor PRIVATE CRUSADER_GAME_EXE="$<TARGET_FILE_NAME:crusader>")
+  endif()
 
-add_executable(game_tests e2e/game_tests.cpp)
-target_link_libraries(game_tests PRIVATE crusader_game crusader_editor_core)
-# tests/update_fixtures.hpp: the archives of the self-update test.
-target_include_directories(game_tests PRIVATE e2e tests)
-target_compile_definitions(game_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
+  enable_testing()
+  # The tests read the language files of the sources (the French texts).
+  add_compile_definitions(CRUSADER_LANGUAGES_DIR="${CMAKE_SOURCE_DIR}/languages")
+  # The tools and tests read the ceiling lights from the sources.
+  add_compile_definitions(CRUSADER_CEILING_LIGHTS_DIR="${CMAKE_SOURCE_DIR}/ceiling_lights")
+  # tests/: no game data needed, run by the GitHub CI.
+  # e2e/: end-to-end tests on the original game data and on saved games, none of
+  # which is in the repository. They are registered only with
+  # CRUSADER_GAME_DATA_TESTS=ON, the default when the game data is found.
+  set(CRUSADER_DATA_DIR "${CMAKE_SOURCE_DIR}/data" CACHE PATH "Original game data used by the e2e tests")
+  set(CRUSADER_TEST_SAVES_DIR "${CMAKE_SOURCE_DIR}/private/e2e/saves" CACHE PATH "Saved games used by the e2e tests")
+  if(EXISTS "${CRUSADER_DATA_DIR}/STATIC")
+      set(CRUSADER_HAVE_GAME_DATA ON)
+  else()
+      set(CRUSADER_HAVE_GAME_DATA OFF)
+  endif()
+  option(CRUSADER_GAME_DATA_TESTS "Register the end-to-end tests (e2e/) that need the game data" ${CRUSADER_HAVE_GAME_DATA})
 
-if(CRUSADER_GAME_DATA_TESTS)
-    foreach(t core_data_tests world_data_tests audio_data_tests editor_data_tests generator_data_tests game_tests)
-        add_test(NAME ${t} COMMAND ${t} ${CRUSADER_DATA_DIR})
-    endforeach()
-    # Crusader: No Limit missions built from the rooms of map 1 (mission.hpp).
-    add_test(NAME generator_mission_tests COMMAND generator_data_tests ${CRUSADER_DATA_DIR} 1 3 --mission 1)
-endif()
+  add_executable(core_tests tests/core_tests.cpp)
+  target_link_libraries(core_tests PRIVATE crusader_core)
+  add_test(NAME core_tests COMMAND core_tests)
 
-# The US data (v1.23), when found: the same game through the US usecode and texts.
-set(CRUSADER_US_DATA_DIR "${CMAKE_SOURCE_DIR}/data_us" CACHE PATH "US game data used by us_data_tests")
-add_executable(us_data_tests e2e/us_data_tests.cpp)
-target_link_libraries(us_data_tests PRIVATE crusader_game)
-if(EXISTS "${CRUSADER_US_DATA_DIR}/STATIC")
-    add_test(NAME us_data_tests COMMAND us_data_tests ${CRUSADER_US_DATA_DIR})
-endif()
+  # The language files are up to date with the sources (scripts/update_languages.py).
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_FOUND)
+    add_test(NAME language_files
+      COMMAND ${Python3_EXECUTABLE}${CMAKE_SOURCE_DIR}/scripts/update_languages.py --check)
+  endif()
 
-# The German data (v1.07), when found: the French executable translated.
-set(CRUSADER_DE_DATA_DIR "${CMAKE_SOURCE_DIR}/data_de" CACHE PATH "German game data used by de_data_tests")
-add_executable(de_data_tests e2e/de_data_tests.cpp)
-target_link_libraries(de_data_tests PRIVATE crusader_game)
-if(EXISTS "${CRUSADER_DE_DATA_DIR}/STATIC")
-    add_test(NAME de_data_tests COMMAND de_data_tests ${CRUSADER_DE_DATA_DIR})
-endif()
+  # The self-update's archives, checksums and install in a scratch folder (core/self_update.hpp).
+  add_executable(update_tests tests/update_tests.cpp)
+  target_link_libraries(update_tests PRIVATE crusader_core)
+  add_test(NAME update_tests COMMAND update_tests)
 
-# Optional private workspace (decompilation material and analysis tools, not in
-# this repository): it adds its own checks against the original executable.
-if(EXISTS ${CMAKE_SOURCE_DIR}/private/CMakeLists.txt)
-    add_subdirectory(private)
+  add_executable(kernel_tests tests/kernel_tests.cpp)
+  target_link_libraries(kernel_tests PRIVATE crusader_engine)
+  add_test(NAME kernel_tests COMMAND kernel_tests)
+
+  add_executable(input_tests tests/input_tests.cpp)
+  target_link_libraries(input_tests PRIVATE crusader_platform)
+  add_test(NAME input_tests COMMAND input_tests)
+
+  add_executable(usecode_tests tests/usecode_tests.cpp)
+  target_link_libraries(usecode_tests PRIVATE crusader_engine)
+  add_test(NAME usecode_tests COMMAND usecode_tests)
+
+  add_executable(world_tests tests/world_tests.cpp)
+  target_link_libraries(world_tests PRIVATE crusader_engine)
+  add_test(NAME world_tests COMMAND world_tests)
+
+  add_executable(ui_tests tests/ui_tests.cpp)
+  target_link_libraries(ui_tests PRIVATE crusader_engine)
+  add_test(NAME ui_tests COMMAND ui_tests)
+
+  add_executable(editor_tests tests/editor_tests.cpp)
+  target_link_libraries(editor_tests PRIVATE crusader_editor_core)
+  add_test(NAME editor_tests COMMAND editor_tests)
+
+  add_executable(audio_tests tests/audio_tests.cpp)
+  target_link_libraries(audio_tests PRIVATE crusader_engine)
+  add_test(NAME audio_tests COMMAND audio_tests)
+
+  add_executable(core_data_tests e2e/core_data_tests.cpp)
+  target_link_libraries(core_data_tests PRIVATE crusader_core)
+
+  add_executable(world_data_tests e2e/world_data_tests.cpp)
+  target_link_libraries(world_data_tests PRIVATE crusader_engine)
+  target_include_directories(world_data_tests PRIVATE e2e)
+  target_compile_definitions(world_data_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
+
+  add_executable(audio_data_tests e2e/audio_data_tests.cpp)
+  target_link_libraries(audio_data_tests PRIVATE crusader_engine)
+
+  add_executable(editor_data_tests e2e/editor_data_tests.cpp)
+  target_link_libraries(editor_data_tests PRIVATE crusader_editor_core crusader_engine)
+
+  add_executable(generator_data_tests e2e/generator_data_tests.cpp)
+  target_link_libraries(generator_data_tests PRIVATE crusader_game crusader_editor_core)
+  target_include_directories(generator_data_tests PRIVATE e2e)
+  target_compile_definitions(generator_data_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
+
+  add_executable(game_tests e2e/game_tests.cpp)
+  target_link_libraries(game_tests PRIVATE crusader_game crusader_editor_core)
+  # tests/update_fixtures.hpp: the archives of the self-update test.
+  target_include_directories(game_tests PRIVATE e2e tests)
+  target_compile_definitions(game_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
+
+  if(CRUSADER_GAME_DATA_TESTS)
+      foreach(t core_data_tests world_data_tests audio_data_tests editor_data_tests generator_data_tests game_tests)
+          add_test(NAME ${t} COMMAND ${t}${CRUSADER_DATA_DIR})
+      endforeach()
+      # Crusader: No Limit missions built from the rooms of map 1 (mission.hpp).
+      add_test(NAME generator_mission_tests COMMAND generator_data_tests ${CRUSADER_DATA_DIR} 1 3 --mission 1)
+  endif()
+
+  # The US data (v1.23), when found: the same game through the US usecode and texts.
+  set(CRUSADER_US_DATA_DIR "${CMAKE_SOURCE_DIR}/data_us" CACHE PATH "US game data used by us_data_tests")
+  add_executable(us_data_tests e2e/us_data_tests.cpp)
+  target_link_libraries(us_data_tests PRIVATE crusader_game)
+  if(EXISTS "${CRUSADER_US_DATA_DIR}/STATIC")
+      add_test(NAME us_data_tests COMMAND us_data_tests ${CRUSADER_US_DATA_DIR})
+  endif()
+
+  # The German data (v1.07), when found: the French executable translated.
+  set(CRUSADER_DE_DATA_DIR "${CMAKE_SOURCE_DIR}/data_de" CACHE PATH "German game data used by de_data_tests")
+  add_executable(de_data_tests e2e/de_data_tests.cpp)
+  target_link_libraries(de_data_tests PRIVATE crusader_game)
+  if(EXISTS "${CRUSADER_DE_DATA_DIR}/STATIC")
+      add_test(NAME de_data_tests COMMAND de_data_tests ${CRUSADER_DE_DATA_DIR})
+  endif()
+
+  # Optional private workspace (decompilation material and analysis tools, not in
+  # this repository): it adds its own checks against the original executable.
+  if(EXISTS ${CMAKE_SOURCE_DIR}/private/CMakeLists.txt)
+      add_subdirectory(private)
+  endif()
 endif()
