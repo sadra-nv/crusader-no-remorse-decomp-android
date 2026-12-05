@@ -3,13 +3,14 @@ name: Build Android APK
 on:
   push:
     branches: [master, main, android]
+  pull_request:
   workflow_dispatch:
 
 jobs:
   build-android:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout fork
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -32,8 +33,13 @@ jobs:
       - name: Fetch SDL2 source
         run: |
           mkdir -p third_party
-          curl -L https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz \
-            | tar -xz -C third_party
+          curl -fSL -o third_party/SDL2-2.32.10.tar.gz \
+            https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz \
+          || curl -fSL -o third_party/SDL2-2.32.10.tar.gz \
+            https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
+          echo "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  third_party/SDL2-2.32.10.tar.gz" | sha256sum -c -
+          tar -xzf third_party/SDL2-2.32.10.tar.gz -C third_party
+          rm -f third_party/SDL2-2.32.10.tar.gz
           mv third_party/SDL2-2.32.10 third_party/SDL2
           rm -rf third_party/SDL2/android-project/gradle
 
@@ -42,12 +48,12 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build arm64-v8a Release APK
+      - name: Build arm64-v8a test APK (optimized)
         working-directory: android
         run: gradle assembleRelease --stacktrace
 
-      - name: Upload APK artifact
+      - name: Upload test APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: crusader-no-remorse-android-arm64
+          name: crusader-no-remorse-android-arm64-test-apk
           path: android/app/build/outputs/apk/release/*.apk

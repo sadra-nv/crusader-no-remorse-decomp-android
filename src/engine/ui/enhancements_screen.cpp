@@ -14,8 +14,9 @@ namespace {
 constexpr int kPanelX0 = 100, kPanelY0 = 34, kPanelX1 = 539, kPanelY1 = 465;
 constexpr int kTitleY = 66, kIconSize = 14, kIconGap = 8;
 constexpr int kRowX0 = 130, kRowX1 = 509, kRowY0 = 90, kRowStep = 26, kRowHeight = 24;
-constexpr int kTextDrop = 17, kRowPad = 18;
+constexpr int kTextDrop = 17, kRowPad = 18;  // glyphs hang from their baseline
 constexpr std::uint8_t kFrameColour = 0x57, kGreen = 0x0C, kDimGreen = 0x75;
+// A row that does nothing as things are (MISC.PAL): focused, not.
 constexpr std::uint8_t kInactiveFocused = 0x1C, kInactive = 0x7F;
 
 // @orig none: screen of the port's enhancements
@@ -44,6 +45,7 @@ void print_tinted(Surface8& screen, const FontSet& fonts, int font, int x, int y
 
 // @orig none: port-only enhancements window
 void draw_rounded_box(Surface8& screen, int x0, int y0, int x1, int y1, int fill, std::uint8_t colour) {
+    // Corners cut over three pixels, like the frames of the original buttons.
     constexpr int kInset[3] = {3, 2, 1};
     for (int y = y0; y <= y1; ++y) {
         const int d = std::min(y - y0, y1 - y);
@@ -83,6 +85,7 @@ constexpr Entry kDisplayEntries[] = {Entry::Native,     Entry::Zoom,          En
                                      Entry::Lighting,   Entry::LightingQuality, Entry::Smoke, Entry::Flashlight,
                                      Entry::CeilingLights, Entry::Ambient,    Entry::Back};
 
+// The lighting quality's names (GameConfig::lighting_quality).
 // @orig none: port-only enhancements window
 std::string quality_label(int quality) {
     return quality <= 0 ? tr("LOW") : quality >= 2 ? tr("HIGH") : tr("MEDIUM");
@@ -94,6 +97,8 @@ constexpr Entry kGameEntries[] = {Entry::Autosave, Entry::FixBugs, Entry::Langua
 constexpr Entry kCheatsEntries[] = {Entry::RemainsLoot, Entry::Back};
 constexpr Entry kNoRegretEntries[] = {Entry::FrontRoll, Entry::CrouchedSteps, Entry::Back};
 
+// The name of a row that opens something (a page, the controller screen,
+// "retour"), shown in its middle.
 // @orig none: port-only enhancements window
 std::string button_label(Entry entry) {
     switch (entry) {
@@ -110,6 +115,7 @@ std::string button_label(Entry entry) {
     }
 }
 
+// The page a row of the first page opens.
 // @orig none: port-only enhancements window
 Page page_of(Entry entry) {
     switch (entry) {
@@ -124,6 +130,12 @@ Page page_of(Entry entry) {
 }
 
 }  // namespace
+
+bool EnhancementsScreen::widescreen_option_ = false;
+
+void EnhancementsScreen::set_widescreen_option(bool on) { widescreen_option_ = on; }
+
+bool EnhancementsScreen::widescreen_option() { return widescreen_option_; }
 
 EnhancementsScreen::EnhancementsScreen(const FontSet& fonts, GameConfig& config, int& pad_focus,
                                        std::function<void()> vibration_preview)
@@ -151,8 +163,8 @@ bool EnhancementsScreen::inactive(Entry entry) const {
             !config_->lighting) ||
            // The laser sight's colour, without it.
            (entry == Entry::LaserColour && !config_->laser_sight) ||
-           // Zoom only applies to full native resolution (not 4:3 640x480 or fixed 16:9 854x480).
-           (entry == Entry::Zoom && (!config_->native_resolution || config_->widescreen_16_9));
+           // Zoom only applies to full native resolution (not 4:3 640x480 or Android's 16:9 854x480).
+           (entry == Entry::Zoom && (!config_->native_resolution || (widescreen_option_ && config_->widescreen_16_9)));
 }
 
 // @orig none: port-only enhancements window
@@ -179,6 +191,7 @@ void EnhancementsScreen::draw(Surface8& screen) const {
         return;
     }
     screen.clear(0);
+    // The frame ends below the last row (kPanelY1 at the most).
     const int panel_y1 = std::min(kPanelY1, row_rect(static_cast<int>(entries().size()) - 1).y1 + 22);
     draw_rounded_box(screen, kPanelX0, kPanelY0, kPanelX1, panel_y1, -1, kFrameColour);
     draw_rounded_box(screen, kPanelX0 + 3, kPanelY0 + 3, kPanelX1 - 3, panel_y1 - 3, -1, kFrameColour);
@@ -209,6 +222,7 @@ void EnhancementsScreen::draw(Surface8& screen) const {
             print_tinted(screen, *fonts_, r.x0 + (r.x1 - r.x0 + 1 - width) / 2, r.y0 + kTextDrop, label, tint);
             continue;
         }
+        // An option: its name on the left, its state on the right.
         std::string name;
         bool on = false;
         std::string value;
@@ -243,7 +257,7 @@ void EnhancementsScreen::draw(Surface8& screen) const {
             break;
         case Entry::Native:
             name = tr("NATIVE RESOLUTION");
-            if (config_->widescreen_16_9) value = "16:9";
+            if (widescreen_option_ && config_->widescreen_16_9) value = "16:9";
             else on = config_->native_resolution;
             break;
         case Entry::Zoom: {
@@ -348,11 +362,14 @@ void EnhancementsScreen::draw(Surface8& screen) const {
         print_tinted(screen, *fonts_, r.x0 + kRowPad, r.y0 + kTextDrop, name, tint);
         print_tinted(screen, *fonts_, r.x1 + 1 - kRowPad - writer.measure(value).width, r.y0 + kTextDrop, value, tint);
     }
+    // The language's data files (pictures, scripts, subtitles...) are read at
+    // start-up: under the window, a note when the one picked differs.
     if (page_ == Page::Game && language_needs_restart()) {
         const std::string note = tr("RESTART TO LOAD ITS GAME FILES");
         const int width = TextWriter(*fonts_, kFont).measure(note).width;
         print_tinted(screen, *fonts_, (screen.width - width) / 2, panel_y1 + 30, note, kDimGreen);
     }
+    // The No Regret page: the keys of its moves (no_regret_moves.hpp).
     if (page_ == Page::NoRegret) {
         int y = panel_y1 + 30;
         for (const std::string& note : {tr("CTRL + UP: FRONT ROLL"), tr("KNEELING, ALT + ARROWS: STEPS")}) {
@@ -369,6 +386,8 @@ void EnhancementsScreen::open(Page page) {
     focus_ = 0;
 }
 
+// From a page, the first one with that page's row focused; from the first
+// one, closed.
 // @orig none: port-only enhancements window
 void EnhancementsScreen::back() {
     if (page_ == Page::Main) {
@@ -411,15 +430,19 @@ void EnhancementsScreen::activate(int row) {
         if (vibration_preview_) vibration_preview_();
         break;
     case Entry::Native:
-        // Off (640x480), 16:9 (854x480), on (native screen), off.
-        if (!config_->native_resolution && !config_->widescreen_16_9) {
-            config_->widescreen_16_9 = true;
-        } else if (config_->widescreen_16_9) {
-            config_->widescreen_16_9 = false;
-            config_->native_resolution = true;
+        if (widescreen_option_) {
+            // Off (640x480), 16:9 (854x480), on (native screen), off.
+            if (!config_->native_resolution && !config_->widescreen_16_9) {
+                config_->widescreen_16_9 = true;
+            } else if (config_->widescreen_16_9) {
+                config_->widescreen_16_9 = false;
+                config_->native_resolution = true;
+            } else {
+                config_->native_resolution = false;
+                config_->widescreen_16_9 = false;
+            }
         } else {
-            config_->native_resolution = false;
-            config_->widescreen_16_9 = false;
+            config_->native_resolution = !config_->native_resolution;
         }
         break;
     case Entry::Zoom:
@@ -435,6 +458,7 @@ void EnhancementsScreen::activate(int row) {
     case Entry::Ambient: config_->ambient_light = (config_->ambient_light + 5) % 105; break;
     case Entry::Impact: config_->impact_marks = !config_->impact_marks; break;
     case Entry::Blood:
+        // Off, on, gore, off.
         if (!config_->blood_marks) {
             config_->blood_marks = true;
             config_->gore_mode = false;
@@ -456,6 +480,7 @@ void EnhancementsScreen::activate(int row) {
     case Entry::CrouchedSteps: config_->crouched_steps = !config_->crouched_steps; break;
     case Entry::FixBugs: config_->fix_original_bugs = !config_->fix_original_bugs; break;
     case Entry::Language: {
+        // The next language offered, back to the data's after the last.
         const auto choices = language_choices();
         std::size_t i = 0;
         while (i < choices.size() && choices[i].id != selected_language().id) ++i;
@@ -481,7 +506,7 @@ void EnhancementsScreen::key(std::uint16_t code) {
         return;
     }
     if (closed_) return;
-    const bool on_native = row_of(Entry::Native) == focus_;
+    const bool on_native = widescreen_option_ && row_of(Entry::Native) == focus_;
     const bool on_intensity = row_of(Entry::VibrationIntensity) == focus_;
     const bool on_ambient = row_of(Entry::Ambient) == focus_ && !inactive(Entry::Ambient);
     const bool on_quality = row_of(Entry::LightingQuality) == focus_ && !inactive(Entry::LightingQuality);
@@ -491,6 +516,13 @@ void EnhancementsScreen::key(std::uint16_t code) {
     case gump_key::kEnter: activate(focus_); break;
     case gump_key::kLeft:
     case '4':
+        if (on_intensity && config_->vibration_intensity > 0) {
+            config_->vibration_intensity -= 10;
+            if (vibration_preview_) vibration_preview_();
+        }
+        if (on_ambient) config_->ambient_light = std::max(config_->ambient_light - 5, 0);
+        if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality - 1, 0, 2);
+        if (on_laser_colour) config_->laser_colour = 0;
         if (on_native) {
             if (config_->widescreen_16_9) {
                 config_->widescreen_16_9 = false;
@@ -500,16 +532,16 @@ void EnhancementsScreen::key(std::uint16_t code) {
                 config_->widescreen_16_9 = true;
             }
         }
-        if (on_intensity && config_->vibration_intensity > 0) {
-            config_->vibration_intensity -= 10;
-            if (vibration_preview_) vibration_preview_();
-        }
-        if (on_ambient) config_->ambient_light = std::max(config_->ambient_light - 5, 0);
-        if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality - 1, 0, 2);
-        if (on_laser_colour) config_->laser_colour = 0;
         break;
     case gump_key::kRight:
     case '6':
+        if (on_intensity && config_->vibration_intensity < 100) {
+            config_->vibration_intensity += 10;
+            if (vibration_preview_) vibration_preview_();
+        }
+        if (on_ambient) config_->ambient_light = std::min(config_->ambient_light + 5, 100);
+        if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality + 1, 0, 2);
+        if (on_laser_colour) config_->laser_colour = 1;
         if (on_native) {
             if (!config_->native_resolution && !config_->widescreen_16_9) {
                 config_->widescreen_16_9 = true;
@@ -518,13 +550,6 @@ void EnhancementsScreen::key(std::uint16_t code) {
                 config_->native_resolution = true;
             }
         }
-        if (on_intensity && config_->vibration_intensity < 100) {
-            config_->vibration_intensity += 10;
-            if (vibration_preview_) vibration_preview_();
-        }
-        if (on_ambient) config_->ambient_light = std::min(config_->ambient_light + 5, 100);
-        if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality + 1, 0, 2);
-        if (on_laser_colour) config_->laser_colour = 1;
         break;
     case gump_key::kUp:
     case '8': focus_ = std::max(focus_ - 1, 0); break;

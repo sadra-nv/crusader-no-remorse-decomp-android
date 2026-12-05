@@ -33,6 +33,7 @@ android {
         }
         release {
             minifyEnabled false
+            // Debug-signed optimized test APK (not for release distribution).
             signingConfig signingConfigs.debug
         }
     }

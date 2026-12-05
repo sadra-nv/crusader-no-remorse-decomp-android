@@ -45,22 +45,28 @@ Entry entry_of(std::string_view line) {
     return {lower(line.substr(i, k - i)), lower(line.substr(v, w - v))};
 }
 
+// The keys of the port's enhancements window (not "checkupdates" and the
+// news, which the main menu writes, nor the controller's): a file without any
+// is a fresh install's (or the original game's), which gets the port's
+// recommended settings (set_fresh_install_defaults).
 constexpr std::string_view kEnhancementKeys[] = {
     "followplayer", "directionalmove", "viewzoom", "smoothscaling", "lighting", "volumetricsmoke", "flashlight",
-    "ceilinglights", "ambientlight", "nativeresolution", "widescreen169", "autosave", "directionalaim", "drawonaim",
-    "preciseaim", "togglerun", "impactmarks", "bloodmarks", "goremode", "casings", "barrelleaks", "glassdebris",
-    "lasersight", "lasercolor", "remainsloot", "language", "fixoriginalbugs", "vibration", "vibrationintensity",
-    "frontroll", "crouchedsteps", "lightingquality"
+    "ceilinglights", "ambientlight", "nativeresolution", "widescreen169", "autosave", "directionalaim", "drawonaim", "preciseaim",
+    "togglerun", "impactmarks", "bloodmarks", "goremode", "casings", "barrelleaks", "glassdebris", "lasersight", "lasercolor", "remainsloot",
+    "language", "fixoriginalbugs", "vibration", "vibrationintensity", "frontroll", "crouchedsteps", "lightingquality"
 };
 
+// "lightingquality": low, medium, high (GameConfig::lighting_quality).
 constexpr std::string_view kLightingQualities[] = {"low", "medium", "high"};
 
 bool is_enhancement_key(std::string_view key) {
     return std::find(std::begin(kEnhancementKeys), std::end(kEnhancementKeys), key) != std::end(kEnhancementKeys);
 }
 
+// atoi, as the original reads numbers.
 int number(std::string_view value) { return std::atoi(std::string(value).c_str()); }
 
+// "viewzoom" in hundredths: 0, or 100..400 ("2", "1.5", "1,5"); anything else is clamped.
 // @orig none: port-only fractional view zoom
 int view_zoom_pct_of(std::string_view value) {
     std::string text(value);
@@ -100,7 +106,7 @@ GameConfig GameConfig::load(const std::filesystem::path& path) {
 // @orig 1020:0000
 GameConfig GameConfig::parse(std::string_view text) {
     GameConfig c;
-    bool enhancements = false;
+    bool enhancements = false;  // a key of the enhancements window
     while (!text.empty()) {
         const auto end = text.find_first_of("\r\n");
         const std::string_view line = text.substr(0, end);
@@ -167,6 +173,7 @@ GameConfig GameConfig::parse(std::string_view text) {
         else if (key == "frontroll") c.front_roll = value == "true";
         else if (key == "crouchedsteps") c.crouched_steps = value == "true";
         else if (key == "noregret") {
+            // A path: as written (case, spaces), up to the end of the line.
             std::string_view raw = line.substr(line.find('=') + 1);
             while (!raw.empty() && is_blank(raw.front())) raw.remove_prefix(1);
             while (!raw.empty() && is_blank(raw.back())) raw.remove_suffix(1);
@@ -186,6 +193,8 @@ GameConfig GameConfig::parse(std::string_view text) {
                 c.keys.inputs[read] = is_key_input(input) || is_mouse_input(input) ? input : kInputNone;
                 rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
             }
+            // An action added since the file was written: not on its default
+            // input if the player had given that one to another action.
             for (std::size_t a = read; a < c.keys.inputs.size(); ++a) {
                 const auto listed = c.keys.inputs.begin() + static_cast<std::ptrdiff_t>(read);
                 if (std::find(c.keys.inputs.begin(), listed, c.keys.inputs[a]) != listed) c.keys.inputs[a] = kInputNone;
@@ -206,6 +215,7 @@ GameConfig GameConfig::parse(std::string_view text) {
 }
 
 // @orig none: port addition, the settings the port's author plays with
+// (the enhancements window's), for a file that has none of its keys.
 void GameConfig::set_fresh_install_defaults() {
     follow_player = true;
     directional_move = true;
@@ -222,10 +232,11 @@ void GameConfig::set_fresh_install_defaults() {
     fix_original_bugs = true;
     flashlight = false;
     view_zoom_pct = 200;
-#ifdef __ANDROID__
+    #ifdef __ANDROID__
     native_resolution = false;
     widescreen_16_9 = true;
-#endif
+    lighting_quality = 0;  // Low: half-res shadows and simple liquid glow on mobile GPUs
+    #endif
 }
 
 // @orig 1020:0C7F
@@ -238,10 +249,13 @@ std::string GameConfig::text() const {
     out.set("limitblasts", limit_blasts ? "true" : "false");
     out.set("frameskip", std::to_string(frameskip));
     out.set("filter", filter ? "true" : "false");
+    // Written only when set (DS:68CE == 0x80013).
     if (big_video) out.set("bigvideo", "true");
     else out.erase("bigvideo");
+    // Written only when set (DS:0179 != 0).
     if (subtitles) out.set("subtitles", "true");
     else out.erase("subtitles");
+    // Written only when set (DS:0178 != 0).
     if (no_weasel) out.set("noweasel", "true");
     else out.erase("noweasel");
     out.set("followplayer", follow_player ? "true" : "false");
@@ -311,6 +325,8 @@ std::string GameConfig::text() const {
     else out.erase("vibration");
     if (vibration_intensity != 100) out.set("vibrationintensity", std::to_string(vibration_intensity));
     else out.erase("vibrationintensity");
+    // The controller settings: only when they differ from the defaults.
+    // ("padbuttons" was an earlier format, dropped.)
     out.erase("padbuttons");
     if (pad.is_default()) {
         out.erase("padmap");
@@ -323,6 +339,7 @@ std::string GameConfig::text() const {
         out.set("padaim", std::to_string(pad.aim));
         out.set("paddeadzone", std::to_string(pad.dead_zone));
     }
+    // The keyboard and mouse bindings, likewise.
     if (keys.is_default()) {
         out.erase("keymap");
     } else {
